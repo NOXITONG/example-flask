@@ -8,7 +8,10 @@ import bs4
 import os
 
 app = Flask(__name__)
-app.config['JSON_AS_ASCII'] = False
+if hasattr(app, 'json'):
+    app.json.ensure_ascii = False
+else:  # Flask < 2.2
+    app.config['JSON_AS_ASCII'] = False
 
 # (连接超时, 读取超时) 秒
 REQUEST_TIMEOUT = (5, 15)
