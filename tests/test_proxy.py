@@ -1,12 +1,12 @@
 import re
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from bs4 import BeautifulSoup
 
 import routes.proxy as proxy_module
-from aes import decrypt, encrypt
 from config import REQUEST_TIMEOUT
+from tokens import create_token, resolve_token
 
 TARGET = 'https://example.org/page'
 PAGE_URL = 'https://example.org/page/index.html'
@@ -51,11 +51,20 @@ def _fake_get(monkeypatch, response):
                         lambda url=None, **kwargs: response)
 
 
+def _proxy_url(url=TARGET):
+    return '/url?t=' + create_token(url)
+
+
+def _resolve_from(proxied):
+    token = parse_qs(urlsplit(proxied).query)['t'][0]
+    return resolve_token(token)
+
+
 def test_proxy_rewrites_links(client, get_calls):
-    response = client.get('/url?url=' + quote(encrypt(TARGET)))
+    response = client.get(_proxy_url())
     assert response.status_code == 200
 
-    # The decrypted https:// target is forwarded untouched, with config timeout.
+    # The resolved https:// target is forwarded untouched, with config timeout.
     assert len(get_calls) == 1
     assert get_calls[0]['url'] == TARGET
     assert get_calls[0]['timeout'] == REQUEST_TIMEOUT
@@ -75,9 +84,8 @@ def test_proxy_rewrites_links(client, get_calls):
                 continue
             if value.startswith('#') or value.lower().startswith('mailto:'):
                 continue
-            assert value.startswith('/url?url='), value
-            encrypted = parse_qs(urlsplit(value).query)['url'][0]
-            rewritten_urls.append(decrypt(encrypted))
+            assert value.startswith('/url?t='), value
+            rewritten_urls.append(_resolve_from(value))
 
     assert rewritten_urls == [
         'https://example.org/rel',
@@ -92,16 +100,15 @@ def test_proxy_css_rewrites_url_and_keeps_css_mimetype(client, monkeypatch):
     _fake_get(monkeypatch, FakeResponse(
         css, CSS_URL, content_type="text/css; charset=utf-8", encoding="utf-8"))
 
-    response = client.get('/url?url=' + quote(encrypt(TARGET)))
+    response = client.get(_proxy_url())
     assert response.status_code == 200
     assert response.mimetype == 'text/css'
 
     body = response.get_data(as_text=True)
     assert '/img/bg.png' not in body
-    match = re.search(r'url\((/url\?url=[^)]*)\)', body)
+    match = re.search(r'url\((/url\?t=[^)]*)\)', body)
     assert match is not None, body
-    encrypted = parse_qs(urlsplit(match.group(1)).query)['url'][0]
-    assert decrypt(encrypted) == 'https://example.org/img/bg.png'
+    assert _resolve_from(match.group(1)) == 'https://example.org/img/bg.png'
 
 
 def test_proxy_css_preserves_quotes_and_skips_special_values(client, monkeypatch):
@@ -112,15 +119,14 @@ def test_proxy_css_preserves_quotes_and_skips_special_values(client, monkeypatch
            b'e{background:url(about:blank)}')
     _fake_get(monkeypatch, FakeResponse(css, CSS_URL, content_type="text/css"))
 
-    response = client.get('/url?url=' + quote(encrypt(TARGET)))
+    response = client.get(_proxy_url())
     assert response.status_code == 200
     assert response.mimetype == 'text/css'
 
     body = response.get_data(as_text=True)
-    match = re.search(r'url\("(/url\?url=[^"]*)"\)', body)
+    match = re.search(r'url\("(/url\?t=[^"]*)"\)', body)
     assert match is not None, body
-    encrypted = parse_qs(urlsplit(match.group(1)).query)['url'][0]
-    assert decrypt(encrypted) == 'https://cdn.example.com/a.png'
+    assert _resolve_from(match.group(1)) == 'https://cdn.example.com/a.png'
     assert 'url(data:image/png;base64,AAA)' in body
     assert 'url(#frag)' in body
     assert 'url()' in body
@@ -131,7 +137,7 @@ def test_proxy_binary_response_preserves_bytes_and_content_type(client, monkeypa
     _fake_get(monkeypatch, FakeResponse(
         png, IMAGE_URL, content_type="image/png"))
 
-    response = client.get('/url?url=' + quote(encrypt(TARGET)))
+    response = client.get(_proxy_url())
     assert response.status_code == 200
     assert response.content_type == 'image/png'
     assert response.get_data() == png
@@ -141,7 +147,7 @@ def test_proxy_html_rewrites_srcset_and_preserves_descriptors(client, monkeypatc
     html = '<html><body><img srcset="/a.png 1x, /b.png 2x"></body></html>'
     _fake_get(monkeypatch, FakeResponse(html.encode('utf-8'), PAGE_URL))
 
-    response = client.get('/url?url=' + quote(encrypt(TARGET)))
+    response = client.get(_proxy_url())
     assert response.status_code == 200
     assert response.mimetype == 'text/html'
 
@@ -150,8 +156,7 @@ def test_proxy_html_rewrites_srcset_and_preserves_descriptors(client, monkeypatc
     rewritten = []
     for candidate in srcset.split(','):
         parts = candidate.strip().split()
-        encrypted = parse_qs(urlsplit(parts[0]).query)['url'][0]
-        rewritten.append((decrypt(encrypted), parts[1]))
+        rewritten.append((_resolve_from(parts[0]), parts[1]))
 
     assert rewritten == [
         ('https://example.org/a.png', '1x'),

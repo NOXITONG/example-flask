@@ -8,8 +8,8 @@ import requests
 from bs4 import BeautifulSoup
 from flask import Blueprint, Response, current_app, jsonify, request
 
-from aes import encrypt
 from config import headers
+from tokens import create_token
 
 api_bp = Blueprint('api', __name__)
 
@@ -25,10 +25,13 @@ _UNSAFE_SCHEMES = ('javascript:', 'data:', 'vbscript:', 'file:', 'ftp:',
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
 
 
-@api_bp.route('/api/encrypt')
-def api_encrypt():
-    text = request.args.get('text', '')
-    return jsonify({'encrypted': encrypt(text)})
+@api_bp.route('/api/token', methods=['POST'])
+def api_token():
+    data = request.get_json(silent=True)
+    url = data.get('url') if isinstance(data, dict) else None
+    if not isinstance(url, str) or not url.strip():
+        return jsonify({'error': 'url must be a non-empty string'}), 400
+    return jsonify({'token': create_token(url)}), 200
 
 
 @api_bp.route('/healthz')

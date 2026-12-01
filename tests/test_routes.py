@@ -1,6 +1,14 @@
-from urllib.parse import quote
+import pytest
 
-from aes import decrypt
+from tokens import create_token, resolve_token
+
+
+class FakeResponse:
+    content = b'<html><body>ok</body></html>'
+    url = 'http://example.com/'
+    status_code = 200
+    headers = {'Content-Type': 'text/html; charset=utf-8'}
+    encoding = 'utf-8'
 
 
 def test_index_returns_200(client):
@@ -15,33 +23,57 @@ def test_healthz_returns_ok(client):
     assert response.get_json() == {'status': 'ok'}
 
 
-def test_api_encrypt_ascii_round_trip(client):
-    response = client.get('/api/encrypt?text=abc')
+def test_api_token_returns_resolvable_token(client):
+    url = 'https://例子.测试/路径?关键词=中文'
+    response = client.post('/api/token', json={'url': url})
     assert response.status_code == 200
-    assert decrypt(response.get_json()['encrypted']) == 'abc'
+    token = response.get_json()['token']
+    assert token != url
+    assert resolve_token(token) == url
 
 
-def test_api_encrypt_chinese_url_round_trip(client):
-    text = 'https://例子.测试/路径?关键词=中文'
-    response = client.get('/api/encrypt?text=' + quote(text, safe=''))
+@pytest.mark.parametrize('payload', [None, {}, {'url': ''}, {'url': '   '},
+                                     {'url': 123}, 'not-an-object'])
+def test_api_token_invalid_body_returns_400(client, payload):
+    if payload is None:
+        response = client.post('/api/token')
+    else:
+        response = client.post('/api/token', json=payload)
+    assert response.status_code == 400
+    assert response.is_json
+    assert 'error' in response.get_json()
+
+
+def test_url_with_valid_token_returns_200(client, monkeypatch):
+    import routes.proxy as proxy_module
+    monkeypatch.setattr(proxy_module.requests, 'get',
+                        lambda *args, **kwargs: FakeResponse())
+    token = create_token('http://example.com/')
+    response = client.get('/url?t=' + token)
     assert response.status_code == 200
-    assert decrypt(response.get_json()['encrypted']) == text
+    assert 'ok' in response.get_data(as_text=True)
 
 
-def test_url_without_param_returns_unified_error(client):
+def test_url_without_token_returns_unified_error(client):
     response = client.get('/url')
     assert response.status_code == 400
     body = response.get_data(as_text=True)
     assert '访问失败' in body
-    assert '缺少 url 参数' in body
+    assert '链接无效或已过期' in body
 
 
-def test_url_with_garbage_cipher_returns_unified_error(client):
-    response = client.get('/url?url=' + quote('not-base64!!!'))
+def test_url_with_bad_token_returns_unified_error(client):
+    response = client.get('/url?t=bad')
     assert response.status_code == 400
     body = response.get_data(as_text=True)
     assert '访问失败' in body
-    assert '链接解密失败' in body
+    assert '链接无效或已过期' in body
+
+
+def test_old_api_encrypt_is_404(client):
+    response = client.get('/api/encrypt?text=abc')
+    assert response.status_code == 404
+    assert '页面不存在' in response.get_data(as_text=True)
 
 
 def test_unknown_path_returns_unified_404(client):

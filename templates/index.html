@@ -411,11 +411,15 @@ async function openLink(item) {
   busy = true;
   loading.classList.add('show');
   try {
-    const resp = await fetch('/api/encrypt?text=' + encodeURIComponent(item.url));
+    const resp = await fetch('/api/token', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({url: item.url})
+    });
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const data = await resp.json();
-    if (!data.encrypted) throw new Error('加密结果为空');
-    window.location.href = '/url?url=' + encodeURIComponent(data.encrypted);
+    if (!data.token) throw new Error('获取令牌失败');
+    window.location.href = '/url?t=' + encodeURIComponent(data.token);
   } catch (e) {
     showToast('打开失败：' + e.message);
   } finally {

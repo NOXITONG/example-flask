@@ -1,13 +1,13 @@
 import re
-from urllib.parse import urljoin, quote, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
 from flask import Blueprint, Response, current_app, request
 
-from aes import decrypt, encrypt
 from config import REQUEST_TIMEOUT, headers
 from errors import render_error
+from tokens import create_token, resolve_token
 
 proxy_bp = Blueprint('proxy', __name__)
 
@@ -30,7 +30,7 @@ def _proxied_url(value, base_url, scheme):
     absolute = urljoin(base_url, value)
     if urlsplit(absolute).scheme not in ('http', 'https'):
         return None
-    return "/url?url=" + quote(encrypt(absolute))
+    return "/url?t=" + create_token(absolute)
 
 
 def _rewrite_css_url(match, base_url, scheme):
@@ -47,15 +47,10 @@ def _rewrite_css_url(match, base_url, scheme):
 
 @proxy_bp.route('/url')
 def url():
-    raw_url = request.args.get("url")
-    if not raw_url:
-        return render_error('缺少 url 参数', 400)
-
-    try:
-        target = decrypt(raw_url.replace(' ', '+'))
-    except Exception:
-        current_app.logger.exception('URL decrypt failed')
-        return render_error('链接解密失败，请检查参数是否正确', 400)
+    t = request.args.get("t")
+    target = resolve_token(t) if t else None
+    if target is None:
+        return render_error('链接无效或已过期', 400)
 
     if not urlsplit(target).scheme:
         target = f'http://{target}'
