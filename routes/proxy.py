@@ -1,5 +1,5 @@
 import re
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import requests
 from flask import Blueprint, Response, current_app, request
@@ -16,6 +16,11 @@ DOCTYPE_RE = re.compile(rb'<\s*!doctype\b', re.IGNORECASE)
 NO_CACHE_RE = re.compile(r'\b(?:no-cache|no-store)\b', re.IGNORECASE)
 HTML_TYPES = ('text/html', 'application/xhtml+xml')
 LINK_ATTRS = ('href', 'src', 'action')
+
+NOX_COOKIE = 'nox_upstream'
+NOX_COOKIE_MAX_AGE = 86400
+LEGACY_AES_PREFIX = 'U2FsdGVkX1'
+LEGACY_LINK_MESSAGE = '这是旧版加密链接，已无法使用，请从工具箱重新打开该链接'
 
 
 def _absolute_url(value, base_url, scheme):
@@ -139,22 +144,19 @@ def _rewrite_html_urls(link_targets, srcset_targets, token_map):
         element.set('srcset', ', '.join(candidates))
 
 
-@proxy_bp.route('/url')
-def url():
-    t = request.args.get("t")
-    target = resolve_token(t) if t else None
-    if target is None:
-        return render_error('链接无效或已过期', 400)
+def fetch_and_rewrite(target_url, token=None):
+    """Fetch *target_url* and return it with the proxy's rewriting policy.
 
-    if not urlsplit(target).scheme:
-        target = f'http://{target}'
-
+    Shared by ``/url`` and the SPA asset catch-all so CSS, HTML and binary
+    responses are handled identically on both paths.
+    """
     try:
-        res = requests.get(url=target, headers=headers, timeout=REQUEST_TIMEOUT)
+        res = requests.get(url=target_url, headers=headers,
+                           timeout=REQUEST_TIMEOUT)
     except requests.exceptions.Timeout:
         return render_error('目标站点响应超时，请稍后重试', 504)
     except requests.exceptions.RequestException:
-        current_app.logger.exception('proxy fetch failed: %s', target)
+        current_app.logger.exception('proxy fetch failed: %s', target_url)
         return render_error('无法访问目标站点', 502)
 
     content_type = res.headers.get("Content-Type", "")
@@ -181,7 +183,8 @@ def url():
                     css_text,
                 )
             except Exception:
-                current_app.logger.exception('proxy css render failed: %s', target)
+                current_app.logger.exception('proxy css render failed: %s',
+                                             target_url)
                 return render_error('页面处理失败', 500)
             return Response(css_text, mimetype="text/css",
                             headers={"Cache-Control": cache_control})
@@ -207,9 +210,71 @@ def url():
             serialize_kwargs['doctype'] = doctype
         body = lxml_html.tostring(doc, **serialize_kwargs)
     except Exception:
-        current_app.logger.exception('proxy render failed: %s', target)
+        current_app.logger.exception('proxy render failed: %s', target_url)
         return render_error('页面处理失败', 500)
 
-    return Response(body, mimetype="text/html",
-                    headers={"Content-Type": "text/html; charset=utf-8",
-                             "Cache-Control": cache_control})
+    response = Response(body, mimetype="text/html",
+                        headers={"Content-Type": "text/html; charset=utf-8",
+                                 "Cache-Control": cache_control})
+    if token:
+        # Give JS-initiated subresources a way to identify the current
+        # upstream without depending on the Referer header alone.
+        response.set_cookie(NOX_COOKIE, token, max_age=NOX_COOKIE_MAX_AGE,
+                            path='/', samesite='Lax')
+    return response
+
+
+@proxy_bp.route('/url')
+def url():
+    # Old-format links carried the payload in ?url=... (AES) or ?cmd=...;
+    # tokens now live in ?t=. Never try to decrypt or execute those.
+    if request.args.get('url', '').startswith(LEGACY_AES_PREFIX):
+        return render_error(LEGACY_LINK_MESSAGE, 400)
+    if 'cmd' in request.args:
+        return render_error(LEGACY_LINK_MESSAGE, 400)
+
+    t = request.args.get("t")
+    target = resolve_token(t) if t else None
+    if target is None:
+        return render_error('链接无效或已过期', 400)
+
+    if not urlsplit(target).scheme:
+        target = f'http://{target}'
+
+    return fetch_and_rewrite(target, token=t)
+
+
+def _token_from_referer(referer):
+    """Extract a proxy token from a (possibly relative) Referer value."""
+    if not referer:
+        return None
+    return parse_qs(urlsplit(referer).query).get('t', [None])[0]
+
+
+@proxy_bp.route('/<path:asset_path>')
+def asset(asset_path):
+    """Proxy root-relative SPA subresources that JS loads directly.
+
+    Inline scripts, RSC payloads and chunk loaders call /_next/* and /api/v1/*
+    on our origin; those requests never pass through the HTML/CSS rewriting
+    step, so route them back to the upstream identified by our own routes.
+    Exact blueprint and static routes win over this catch-all in Werkzeug.
+    """
+    if asset_path == 'url' or asset_path.startswith(('url/', 'api/', 'cmd/')):
+        return render_error('页面不存在', 404)
+
+    token = (request.cookies.get(NOX_COOKIE)
+             or _token_from_referer(request.headers.get('Referer')))
+    target = resolve_token(token) if token else None
+    if target is None:
+        return render_error('页面不存在', 404)
+
+    # Map against the upstream origin only: observed URLs are root-relative.
+    if not urlsplit(target).scheme:
+        target = f'http://{target}'
+    parts = urlsplit(target)
+    upstream = f'{parts.scheme}://{parts.netloc}/{asset_path}'
+    query = request.query_string.decode('latin-1')
+    if query:
+        upstream = f'{upstream}?{query}'
+    return fetch_and_rewrite(upstream, token=token)

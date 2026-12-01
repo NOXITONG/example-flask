@@ -294,3 +294,120 @@ def test_proxy_large_html_page_saves_once(client, monkeypatch):
     assert {resolve_token(token) for token in found} == {
         f'https://example.org/large/{i}' for i in range(10)
     }
+
+
+def test_proxy_html_sets_upstream_cookie(client, get_calls):
+    token = create_token(TARGET)
+    response = client.get('/url?t=' + token)
+    assert response.status_code == 200
+
+    cookie = response.headers['Set-Cookie']
+    assert 'nox_upstream=' + token in cookie
+    assert 'Path=/' in cookie
+    assert 'SameSite=Lax' in cookie
+    assert 'Max-Age=86400' in cookie
+
+
+def _record_get(monkeypatch, content, response_url,
+                content_type='text/css; charset=utf-8'):
+    calls = []
+
+    def fake_get(url=None, **kwargs):
+        calls.append({'url': url, **kwargs})
+        return FakeResponse(content, response_url, 200,
+                            content_type=content_type)
+
+    monkeypatch.setattr(proxy_module.requests, 'get', fake_get)
+    return calls
+
+
+def test_catch_all_uses_cookie_token(client, monkeypatch):
+    token = create_token('http://upstream.example/page/')
+    css = b'body{background:url(/img/bg.png)}'
+    asset_url = 'http://upstream.example/_next/static/a.css?dpl=123'
+    calls = _record_get(monkeypatch, css, asset_url)
+
+    client.set_cookie('nox_upstream', token)
+    response = client.get('/_next/static/a.css?dpl=123')
+
+    assert response.status_code == 200
+    assert response.mimetype == 'text/css'
+    assert len(calls) == 1
+    assert calls[0]['url'] == 'http://upstream.example/_next/static/a.css?dpl=123'
+    assert calls[0]['timeout'] == REQUEST_TIMEOUT
+
+    body = response.get_data(as_text=True)
+    assert '/img/bg.png' not in body
+    match = re.search(r'url\((/url\?t=[^)]*)\)', body)
+    assert match is not None, body
+    assert _resolve_from(match.group(1)) == 'http://upstream.example/img/bg.png'
+
+
+def test_catch_all_uses_referer_token_without_cookie(client, monkeypatch):
+    token = create_token('http://upstream.example/page/')
+    css = b'body{background:url(/img/bg.png)}'
+    asset_url = 'http://upstream.example/_next/static/a.css?dpl=123'
+    calls = _record_get(monkeypatch, css, asset_url)
+
+    response = client.get('/_next/static/a.css?dpl=123',
+                          headers={'Referer': '/url?t=' + token})
+
+    assert response.status_code == 200
+    assert response.mimetype == 'text/css'
+    assert len(calls) == 1
+    assert calls[0]['url'] == 'http://upstream.example/_next/static/a.css?dpl=123'
+    body = response.get_data(as_text=True)
+    match = re.search(r'url\((/url\?t=[^)]*)\)', body)
+    assert match is not None, body
+    assert _resolve_from(match.group(1)) == 'http://upstream.example/img/bg.png'
+
+
+def test_catch_all_without_token_returns_404_and_exact_routes_win(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(proxy_module.requests, 'get',
+                        lambda *args, **kwargs: calls.append(1))
+
+    response = client.get('/_next/static/a.css?dpl=123')
+    assert response.status_code == 404
+    body = response.get_data(as_text=True)
+    assert '访问失败' in body
+    assert '页面不存在' in body
+
+    # Invalid tokens are treated exactly like missing ones.
+    client.set_cookie('nox_upstream', 'stale-token')
+    assert client.get('/api/v1/data').status_code == 404
+
+    assert client.get('/healthz').status_code == 200
+    token_response = client.post('/api/token',
+                                 json={'url': 'http://upstream.example/page/'})
+    assert token_response.status_code == 200
+    assert resolve_token(token_response.get_json()['token']) == \
+        'http://upstream.example/page/'
+    assert client.get('/static/missing.css').status_code == 404
+    assert not calls
+
+
+def test_legacy_aes_url_param_returns_400_without_fetch(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(proxy_module.requests, 'get',
+                        lambda *args, **kwargs: calls.append(1))
+
+    response = client.get('/url?url=U2FsdGVkX1abcdef')
+    assert response.status_code == 400
+    body = response.get_data(as_text=True)
+    assert '旧' in body
+    assert '工具箱' in body
+    assert not calls
+
+
+def test_legacy_cmd_param_returns_400_without_fetch(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(proxy_module.requests, 'get',
+                        lambda *args, **kwargs: calls.append(1))
+
+    response = client.get('/url?cmd=U2FsdGVkX1abcdef')
+    assert response.status_code == 400
+    body = response.get_data(as_text=True)
+    assert '旧' in body
+    assert '工具箱' in body
+    assert not calls
