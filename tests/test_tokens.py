@@ -70,7 +70,7 @@ def test_token_store_is_persisted(store):
 
 def test_resolve_reloads_after_fresh_in_memory_state(store):
     token = tokens.create_token(ASCII_URL)
-    # Simulate a second gunicorn worker with an empty in-memory cache.
+    # Simulate a second worker process with an empty in-memory cache.
     tokens._tokens = {}
     assert tokens.resolve_token(token) == ASCII_URL
 
@@ -245,3 +245,41 @@ def test_create_tokens_threaded_no_lost_updates(store):
             url = 'https://example.com/thread-%d/%d' % (index, i)
             assert data[token]['url'] == url
             assert tokens.resolve_token(token) == url
+
+
+def test_token_store_override_is_honored(tmp_path):
+    """An explicit NOX_TOKEN_STORE wins over the read-only FS fallback."""
+    override = tmp_path / 'custom-store.json'
+    env = dict(os.environ)
+    env['NOX_TOKEN_STORE'] = str(override)
+    repo_root = Path(tokens.__file__).resolve().parent
+    env['PYTHONPATH'] = os.pathsep.join(
+        [str(repo_root), env.get('PYTHONPATH', '')])
+    result = subprocess.run(
+        [sys.executable, '-c', 'import tokens; print(tokens.TOKEN_STORE)'],
+        env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(override)
+
+
+def test_default_store_falls_back_to_writable_dir(monkeypatch, tmp_path):
+    """A non-writable candidate is skipped in favor of the first writable one."""
+    blocked_parent = tmp_path / 'not-a-directory'
+    blocked_parent.write_text('occupied', encoding='utf-8')
+    blocked = blocked_parent / 'tokens'      # mkdir fails: parent is a file
+    writable = tmp_path / 'cache'
+    monkeypatch.setattr(
+        tokens, '_candidate_store_dirs', lambda: [blocked, writable])
+    assert not tokens._dir_is_writable(blocked)
+    assert tokens._dir_is_writable(writable)
+
+    chosen = tokens._default_store_path()
+    assert chosen == writable / 'tokens.json'
+
+    # Keep flock/atomic-write behavior working through the fallback path.
+    monkeypatch.setattr(tokens, 'TOKEN_STORE', chosen)
+    monkeypatch.setattr(tokens, '_tokens', {})
+    monkeypatch.setattr(tokens, '_reverse', {})
+    token = tokens.create_token(ASCII_URL)
+    assert tokens.resolve_token(token) == ASCII_URL
+    assert chosen.exists()

@@ -17,10 +17,10 @@
 
 ## 技术栈
 
-- Web 框架：Flask 3.1.3，通过 gunicorn 启动（监听 8080 端口）
+- Web 框架：Flask 3.1.3，通过 waitress 启动（单进程、16 线程，监听 `PORT` 环境变量，默认 8080）
 - 网络请求：requests
 - 页面解析：BeautifulSoup
-- 令牌映射：服务端随机令牌（`secrets.token_urlsafe`），映射持久化到 `tokens.json`；gunicorn 多进程通过重载文件共享映射，最多 5000 条、FIFO 淘汰，超过 30 天的条目按需清理
+- 令牌映射：服务端随机令牌（`secrets.token_urlsafe`），映射持久化到 `tokens.json`；最多 5000 条、FIFO 淘汰，超过 30 天的条目按需清理
 
 ## 目录结构
 
@@ -39,18 +39,20 @@ freeze_pip.py     依赖冻结辅助脚本
 
 ```bash
 pip install -r requirements.txt
-gunicorn -b :8080 app:app
+waitress-serve --listen=*:${PORT:-8080} --threads=16 app:app
 ```
 
-开发模式下也可直接运行 `python app.py`。
+`Procfile` 使用同一命令，通过 `sh -c` 让 `${PORT:-8080}` 在运行时展开。开发模式下也可直接运行 `python app.py`。
 
-令牌映射默认保存在仓库根目录下的 `tokens.json`（已加入 `.gitignore`，不会提交）。可通过环境变量 `NOX_TOKEN_STORE` 指定其他路径，例如：
+waitress 以**单进程 + 线程池**方式运行，没有 gunicorn 的控制 socket，也不会在只读文件系统上创建 `/root/.gunicorn/gunicorn.ctl`；无需 `gunicorn.conf.py` 一类的多 worker 配置。端口完全由 `PORT` 决定，不设置时回退到 8080。
+
+令牌映射默认保存在**第一个可写的候选目录**下的 `tokens.json`（已加入 `.gitignore`，不会提交）。候选顺序为：仓库目录 → `/app/.cache` → `/tmp`，启动时以真实写文件测试探测，以适配 Hostless 的只读根文件系统。可通过环境变量 `NOX_TOKEN_STORE` 强制指定路径，跳过探测，例如：
 
 ```bash
-NOX_TOKEN_STORE=/var/lib/nox/tokens.json gunicorn -c gunicorn.conf.py -b :8080 app:app
+NOX_TOKEN_STORE=/var/lib/nox/tokens.json waitress-serve --listen=*:8080 --threads=16 app:app
 ```
 
-多 gunicorn worker 或多容器部署时，令牌存储必须位于**共享文件系统**上，否则各 worker 看到的映射不一致，部分链接会失效。此时应把 `NOX_TOKEN_STORE` 指向挂载的共享卷（例如上面的 `/var/lib/nox/tokens.json`）。写入由 `flock`（锁文件 `<NOX_TOKEN_STORE>.lock`）串行化，可保护同一主机上的多个 worker；`flock` 不保证跨主机互斥，多主机场景需要后端存储自身支持并发写入。
+若多进程或多容器同时运行，令牌存储必须位于**共享文件系统**上，否则各进程看到的映射不一致，部分链接会失效。此时应把 `NOX_TOKEN_STORE` 指向挂载的共享卷（例如上面的 `/var/lib/nox/tokens.json`）。写入由 `flock`（锁文件 `<NOX_TOKEN_STORE>.lock`）串行化，可保护同一主机上的多个进程；`flock` 不保证跨主机互斥，多主机场景需要后端存储自身支持并发写入。
 
 注意：令牌是服务端随机生成的，服务重启后 `tokens.json` 仍在则链接继续有效；删除该文件会使已有链接失效。旧的 AES 加密书签不再可用，需要重新添加。
 

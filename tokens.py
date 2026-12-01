@@ -1,9 +1,10 @@
 """Server-side opaque token mapping for proxied URLs and commands.
 
 Tokens are short, URL-safe random strings.  The token -> URL mapping is kept
-in memory and persisted to a JSON file so that separate gunicorn workers can
-resolve each other's tokens.  A reverse url -> token index lets repeated URLs
-reuse one token without re-reading or re-writing the store for every link.
+in memory and persisted to a JSON file so that separate workers can resolve
+each other's tokens and links survive a restart.  A reverse url -> token index
+lets repeated URLs reuse one token without re-reading or re-writing the store
+for every link.
 """
 
 import fcntl
@@ -16,8 +17,41 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-TOKEN_STORE = Path(os.environ.get(
-    "NOX_TOKEN_STORE", Path(__file__).resolve().parent / "tokens.json"))
+def _candidate_store_dirs():
+    """Directories to try for the default token store, in priority order."""
+    return [
+        Path(__file__).resolve().parent,  # repo directory when writable
+        Path('/app/.cache'),              # conventional writable cache location
+        Path('/tmp'),                     # last resort on a read-only root FS
+    ]
+
+
+def _dir_is_writable(directory):
+    """Return True only if a real temp file can be created and written there."""
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+                dir=str(directory), prefix='.nox-write-test-') as probe:
+            probe.write(b'ok')
+            probe.flush()
+    except OSError:
+        return False
+    return True
+
+
+def _default_store_path():
+    """Pick a store path in the first candidate that passes a real write test."""
+    candidates = _candidate_store_dirs()
+    for directory in candidates:
+        if _dir_is_writable(directory):
+            return directory / 'tokens.json'
+    # No candidate is writable; keep a deterministic path so the failure
+    # surfaces clearly on the first write instead of at import time.
+    return candidates[-1] / 'tokens.json'
+
+
+_override = os.environ.get('NOX_TOKEN_STORE')
+TOKEN_STORE = Path(_override) if _override else _default_store_path()
 
 MAX_ENTRIES = 5000
 MAX_AGE_SECONDS = 30 * 24 * 60 * 60
@@ -34,7 +68,7 @@ def _lock_path():
 
 @contextmanager
 def _file_lock():
-    """Serialize token-store access across gunicorn worker processes.
+    """Serialize token-store access across worker processes.
 
     ``_lock`` only covers threads in this process; ``flock`` on a dedicated
     file covers sibling processes too.  The descriptor is opened for each

@@ -142,3 +142,4 @@ cython_debug/
 
 # runtime token store (never commit)
 tokens.json
+tokens.json.lock

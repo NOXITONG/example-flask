@@ -1,1 +1,1 @@
-web: gunicorn -c gunicorn.conf.py -b :8080 app:app
+web: sh -c 'waitress-serve --listen=*:${PORT:-8080} --threads=16 app:app'
