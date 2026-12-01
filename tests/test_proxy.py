@@ -387,6 +387,114 @@ def test_catch_all_without_token_returns_404_and_exact_routes_win(client, monkey
     assert not calls
 
 
+def test_catch_all_serves_api_v1_with_cookie_token(client, monkeypatch):
+    token = create_token('http://upstream.example/page/')
+    calls = _record_get(
+        monkeypatch, b'{"ok": true}',
+        'http://upstream.example/api/v1/config/public?zh=hans',
+        content_type='application/json')
+
+    client.set_cookie('nox_upstream', token)
+    response = client.get('/api/v1/config/public?zh=hans')
+
+    assert response.status_code == 200
+    assert response.get_json() == {'ok': True}
+    assert len(calls) == 1
+    assert calls[0]['url'] == \
+        'http://upstream.example/api/v1/config/public?zh=hans'
+
+
+def test_catch_all_serves_api_v1_with_referer_token_only(client, monkeypatch):
+    token = create_token('http://upstream.example/page/')
+    calls = _record_get(
+        monkeypatch, b'{"ok": true}',
+        'http://upstream.example/api/v1/config/public?zh=hans',
+        content_type='application/json')
+
+    response = client.get('/api/v1/config/public?zh=hans', headers={
+        'Referer': 'http://proxy.local/url?t=' + token,
+    })
+
+    assert response.status_code == 200
+    assert response.get_json() == {'ok': True}
+    assert len(calls) == 1
+    assert calls[0]['url'] == \
+        'http://upstream.example/api/v1/config/public?zh=hans'
+
+
+def test_catch_all_accepts_query_token_without_forwarding_it(client, monkeypatch):
+    token = create_token('http://upstream.example/page/')
+    calls = _record_get(
+        monkeypatch, b'{"ok": true}',
+        'http://upstream.example/api/v1/config/public?zh=hans',
+        content_type='application/json')
+
+    response = client.get('/api/v1/config/public?zh=hans&t=' + token)
+
+    assert response.status_code == 200
+    assert len(calls) == 1
+    assert calls[0]['url'] == \
+        'http://upstream.example/api/v1/config/public?zh=hans'
+    assert token not in calls[0]['url']
+
+
+def test_catch_all_accepts_token_header(client, monkeypatch):
+    token = create_token('http://upstream.example/page/')
+    calls = _record_get(
+        monkeypatch, b'{"ok": true}',
+        'http://upstream.example/api/v1/config/public?zh=hans',
+        content_type='application/json')
+
+    response = client.get('/api/v1/config/public?zh=hans', headers={
+        proxy_module.NOX_TOKEN_HEADER: token,
+    })
+
+    assert response.status_code == 200
+    assert len(calls) == 1
+    assert calls[0]['url'] == \
+        'http://upstream.example/api/v1/config/public?zh=hans'
+
+
+def test_exact_api_routes_and_healthz_win_over_catch_all(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(proxy_module.requests, 'get',
+                        lambda *args, **kwargs: calls.append(1))
+    client.set_cookie('nox_upstream',
+                      create_token('http://upstream.example/page/'))
+
+    health = client.get('/healthz')
+    assert health.status_code == 200
+    assert health.get_json() == {'status': 'ok'}
+
+    token_response = client.post('/api/token',
+                                 json={'url': 'http://upstream.example/page/'})
+    assert token_response.status_code == 200
+    assert resolve_token(token_response.get_json()['token']) == \
+        'http://upstream.example/page/'
+
+    favicon = client.get('/api/favicon')
+    assert favicon.status_code == 200
+    assert 'image/svg+xml' in favicon.content_type
+    assert not calls
+
+
+def test_url_route_still_wins_over_catch_all(client, monkeypatch):
+    calls = _record_get(monkeypatch, b'{"ok": true}', TARGET,
+                        content_type='application/json')
+    client.set_cookie('nox_upstream',
+                      create_token('http://upstream.example/page/'))
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+    assert response.get_json() == {'ok': True}
+    assert len(calls) == 1
+    assert calls[0]['url'] == TARGET
+
+    # /url/... is our own rewritten endpoint, never an upstream asset path.
+    assert client.get('/url/extra').status_code == 404
+    assert len(calls) == 1
+
+
 def test_legacy_aes_url_param_returns_400_without_fetch(client, monkeypatch):
     calls = []
     monkeypatch.setattr(proxy_module.requests, 'get',

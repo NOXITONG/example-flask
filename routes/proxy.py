@@ -19,6 +19,7 @@ LINK_ATTRS = ('href', 'src', 'action')
 
 NOX_COOKIE = 'nox_upstream'
 NOX_COOKIE_MAX_AGE = 86400
+NOX_TOKEN_HEADER = 'X-Nox-Upstream-Token'
 LEGACY_AES_PREFIX = 'U2FsdGVkX1'
 LEGACY_LINK_MESSAGE = '这是旧版加密链接，已无法使用，请从工具箱重新打开该链接'
 
@@ -251,6 +252,23 @@ def _token_from_referer(referer):
     return parse_qs(urlsplit(referer).query).get('t', [None])[0]
 
 
+def _asset_token_candidates():
+    """Token sources for JS-initiated subresources, strongest signal first.
+
+    The cookie is set on rewritten HTML responses and same-origin fetch/XHR
+    sends it by default.  A fetch made with credentials omitted still has a
+    Referer (possibly origin-only) or can carry ``t`` in the query string or
+    a header it read from the page.  All of them point at an existing token;
+    no global "current upstream" is needed (that would race between users).
+    """
+    return (
+        request.cookies.get(NOX_COOKIE),
+        _token_from_referer(request.headers.get('Referer')),
+        request.headers.get(NOX_TOKEN_HEADER),
+        request.args.get('t'),
+    )
+
+
 @proxy_bp.route('/<path:asset_path>')
 def asset(asset_path):
     """Proxy root-relative SPA subresources that JS loads directly.
@@ -258,14 +276,21 @@ def asset(asset_path):
     Inline scripts, RSC payloads and chunk loaders call /_next/* and /api/v1/*
     on our origin; those requests never pass through the HTML/CSS rewriting
     step, so route them back to the upstream identified by our own routes.
-    Exact blueprint and static routes win over this catch-all in Werkzeug.
+    Exact blueprint and static routes (e.g. /url, /cmd, /api/token,
+    /api/favicon, /healthz) win over this catch-all in Werkzeug, so only the
+    rewritten /url endpoint needs an explicit loop guard.  In particular,
+    unknown /api/* paths are SPA calls and must reach the upstream.
     """
-    if asset_path == 'url' or asset_path.startswith(('url/', 'api/', 'cmd/')):
+    if asset_path == 'url' or asset_path.startswith('url/'):
         return render_error('页面不存在', 404)
 
-    token = (request.cookies.get(NOX_COOKIE)
-             or _token_from_referer(request.headers.get('Referer')))
-    target = resolve_token(token) if token else None
+    token = None
+    target = None
+    for candidate in _asset_token_candidates():
+        resolved = resolve_token(candidate) if candidate else None
+        if resolved is not None:
+            token, target = candidate, resolved
+            break
     if target is None:
         return render_error('页面不存在', 404)
 
@@ -274,7 +299,12 @@ def asset(asset_path):
         target = f'http://{target}'
     parts = urlsplit(target)
     upstream = f'{parts.scheme}://{parts.netloc}/{asset_path}'
-    query = request.query_string.decode('latin-1')
+    # ``t`` is the proxy's token parameter, not an upstream query parameter.
+    # Drop it so a token carried in the query string is never leaked upstream.
+    query = '&'.join(
+        part for part in request.query_string.decode('latin-1').split('&')
+        if part.split('=', 1)[0] != 't'
+    )
     if query:
         upstream = f'{upstream}?{query}'
     return fetch_and_rewrite(upstream, token=token)
