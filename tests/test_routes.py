@@ -1,5 +1,8 @@
+import re
+
 import pytest
 
+from config import VERSION
 from tokens import create_token, resolve_token
 
 
@@ -15,6 +18,15 @@ def test_index_returns_200(client):
     response = client.get('/')
     assert response.status_code == 200
     assert 'NOX工具箱' in response.get_data(as_text=True)
+
+
+def test_index_shows_version_and_start_time(client):
+    response = client.get('/')
+    body = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert 'NOX工具箱' in body
+    assert VERSION in body
+    assert re.search(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', body)
 
 
 def test_healthz_returns_ok(client):

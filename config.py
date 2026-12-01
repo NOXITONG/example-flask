@@ -1,3 +1,5 @@
+VERSION = "1.0.0"
+
 # (连接超时, 读取超时) 秒
 REQUEST_TIMEOUT = (5, 15)
 

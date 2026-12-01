@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from flask import Flask
 
 from errors import register_error_handlers
@@ -9,6 +11,7 @@ from routes.proxy import proxy_bp
 
 def create_app():
     app = Flask(__name__)
+    app.config["START_TIME"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     app.json.ensure_ascii = False
 
     app.register_blueprint(main_bp)

@@ -51,7 +51,16 @@
     gap: 14px;
   }
   .header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-  h1 { margin: 0; font-size: 22px; letter-spacing: 1px; }
+  h1 {
+    margin: 0;
+    font-size: 22px;
+    letter-spacing: 1px;
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .app-meta { font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--muted); }
   .search-input, .filter-select {
     padding: 9px 12px;
     border: 1px solid var(--border);
@@ -77,8 +86,8 @@
   .theme-btn:hover { background: var(--action-hover); }
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-    gap: 18px;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 14px;
     padding: 32px;
   }
   .card {
@@ -87,9 +96,9 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 10px;
-    min-height: 150px;
-    padding: 18px;
+    gap: 8px;
+    min-height: 100px;
+    padding: 12px;
     background: var(--panel);
     border-radius: 12px;
     box-shadow: var(--shadow);
@@ -105,15 +114,15 @@
   .card.drag-over { outline: 2px dashed #2f6fed; }
   .icon {
     position: relative;
-    width: 52px;
-    height: 52px;
-    border-radius: 14px;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
     display: flex;
     align-items: center;
     justify-content: center;
     overflow: hidden;
     color: #fff;
-    font-size: 22px;
+    font-size: 18px;
     font-weight: 600;
   }
   .glyph { position: relative; z-index: 1; }
@@ -123,14 +132,14 @@
     z-index: 2;
     width: 100%;
     height: 100%;
-    border-radius: 14px;
+    border-radius: 10px;
     object-fit: cover;
     opacity: 0;
     transition: opacity .2s;
   }
   .favicon.loaded { opacity: 1; }
   .alias {
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 500;
     text-align: center;
     word-break: break-all;
@@ -262,7 +271,7 @@
 <body>
 <header>
   <div class="header-top">
-    <h1>NOX工具箱</h1>
+    <h1>NOX工具箱 <span class="app-meta">v{{ version }} · 运行开始 {{ start_time }}</span></h1>
     <div class="header-actions">
       <input id="searchInput" class="search-input" type="search" placeholder="搜索别名…" autocomplete="off">
       <select id="categoryFilter" class="filter-select" aria-label="分类筛选"></select>
