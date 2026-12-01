@@ -9,10 +9,7 @@ from routes.proxy import proxy_bp
 
 def create_app():
     app = Flask(__name__)
-    if hasattr(app, 'json'):
-        app.json.ensure_ascii = False
-    else:  # Flask < 2.2
-        app.config['JSON_AS_ASCII'] = False
+    app.json.ensure_ascii = False
 
     app.register_blueprint(main_bp)
     app.register_blueprint(api_bp)
