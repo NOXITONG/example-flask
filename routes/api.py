@@ -31,6 +31,11 @@ def api_encrypt():
     return jsonify({'encrypted': encrypt(text)})
 
 
+@api_bp.route('/healthz')
+def healthz():
+    return jsonify(status='ok')
+
+
 def _normalize_url(raw):
     """Return an http(s) URL, or None when the input is unusable."""
     value = (raw or '').strip()
