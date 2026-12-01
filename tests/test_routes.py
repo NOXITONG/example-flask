@@ -1,4 +1,5 @@
 import re
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -27,6 +28,15 @@ def test_index_shows_version_and_start_time(client):
     assert 'NOX工具箱' in body
     assert VERSION in body
     assert re.search(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', body)
+
+
+def test_index_start_time_is_utc_plus_8(app, client):
+    start_time = app.config["START_TIME"]
+    parsed = datetime.strptime(start_time, "%Y-%m-%d %H:%M:%S").replace(
+        tzinfo=timezone(timedelta(hours=8)))
+    expected = datetime.now(timezone(timedelta(hours=8)))
+    assert abs((expected - parsed).total_seconds()) <= 10
+    assert start_time in client.get('/').get_data(as_text=True)
 
 
 def test_healthz_returns_ok(client):

@@ -1,5 +1,5 @@
 import gzip
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from flask import Flask, request
 
@@ -49,7 +49,8 @@ def _gzip_response(response):
 
 def create_app():
     app = Flask(__name__)
-    app.config["START_TIME"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    app.config["START_TIME"] = datetime.now(
+        timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
     app.json.ensure_ascii = False
 
     app.register_blueprint(main_bp)
