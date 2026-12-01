@@ -6,12 +6,14 @@ resolve each other's tokens.  A reverse url -> token index lets repeated URLs
 reuse one token without re-reading or re-writing the store for every link.
 """
 
+import fcntl
 import json
 import os
 import secrets
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 TOKEN_STORE = Path(os.environ.get(
@@ -23,6 +25,31 @@ MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 _lock = threading.Lock()
 _tokens = {}  # token -> {"url": str, "created": epoch seconds}
 _reverse = {}  # url -> token, rebuilt from _tokens on every load
+
+
+def _lock_path():
+    """Path of the cross-process lock file next to the token store."""
+    return Path(str(TOKEN_STORE) + '.lock')
+
+
+@contextmanager
+def _file_lock():
+    """Serialize token-store access across gunicorn worker processes.
+
+    ``_lock`` only covers threads in this process; ``flock`` on a dedicated
+    file covers sibling processes too.  The descriptor is opened for each
+    acquisition so a fork can never inherit a held lock.  Callers must take
+    ``_lock`` first, preserving a single lock order (thread lock -> file lock)
+    and avoiding deadlock with ``resolve_token``'s reload-on-miss path.
+    """
+    lock_path = _lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open('a+') as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _rebuild_reverse_unlocked():
@@ -103,39 +130,42 @@ def _enforce_cap_unlocked():
 def create_tokens(urls) -> list:
     """Return a token for each URL in *urls*, in the same order.
 
-    The whole batch holds the lock once, reloads from disk at most once on a
-    cache miss (so tokens minted by sibling workers are visible), reuses any
-    live token already in the reverse index, and writes the store at most once
-    and only when something actually changed.
+    The whole batch holds the cross-process lock once, reloads from disk while
+    locked (so tokens minted by sibling workers are visible), reuses any live
+    token already in the reverse index, and writes the store at most once and
+    only when something actually changed.
     """
     urls = list(urls)
     with _lock:
-        if any(url not in _reverse for url in urls):
+        with _file_lock():
+            # Reload under the file lock: a sibling worker may have replaced
+            # the store since our last read.  This is still one read+one write
+            # per batch, and the reverse index is rebuilt from what we load.
             _load_unlocked()
 
-        now = time.time()
-        result = []
-        changed = False
-        for url in urls:
-            token = _reverse.get(url)
-            entry = _tokens.get(token) if token is not None else None
-            created = entry.get('created') if isinstance(entry, dict) else None
-            expired = created is not None and now - created > MAX_AGE_SECONDS
-            if token is None or entry is None or expired:
-                if expired and token is not None:
-                    _tokens.pop(token, None)
-                token = secrets.token_urlsafe(10)
-                while token in _tokens:
+            now = time.time()
+            result = []
+            changed = False
+            for url in urls:
+                token = _reverse.get(url)
+                entry = _tokens.get(token) if token is not None else None
+                created = entry.get('created') if isinstance(entry, dict) else None
+                expired = created is not None and now - created > MAX_AGE_SECONDS
+                if token is None or entry is None or expired:
+                    if expired and token is not None:
+                        _tokens.pop(token, None)
                     token = secrets.token_urlsafe(10)
-                _tokens[token] = {'url': url, 'created': now}
-                _reverse[url] = token
-                changed = True
-            result.append(token)
+                    while token in _tokens:
+                        token = secrets.token_urlsafe(10)
+                    _tokens[token] = {'url': url, 'created': now}
+                    _reverse[url] = token
+                    changed = True
+                result.append(token)
 
-        if changed:
-            _enforce_cap_unlocked()
-            _save_unlocked()
-        return result
+            if changed:
+                _enforce_cap_unlocked()
+                _save_unlocked()
+            return result
 
 
 def create_token(url: str) -> str:
@@ -151,10 +181,13 @@ def resolve_token(token: str):
         _drop_expired_unlocked()
         entry = _tokens.get(token)
         if entry is None:
-            # A different worker may hold the mapping: reload from disk.
-            _load_unlocked()
-            _drop_expired_unlocked()
-            entry = _tokens.get(token)
+            # A different process may have just minted the token.  Take the
+            # cross-process lock (thread lock first) so the fresh disk read
+            # cannot race a sibling worker's replace.
+            with _file_lock():
+                _load_unlocked()
+                _drop_expired_unlocked()
+                entry = _tokens.get(token)
         if not isinstance(entry, dict):
             return None
         url = entry.get('url')

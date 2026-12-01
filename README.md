@@ -15,11 +15,10 @@
 
 ## 技术栈
 
-- Web 框架：Flask 2.2.2，通过 gunicorn 启动（监听 8080 端口）
+- Web 框架：Flask 3.1.3，通过 gunicorn 启动（监听 8080 端口）
 - 网络请求：requests
 - 页面解析：BeautifulSoup
 - 令牌映射：服务端随机令牌（`secrets.token_urlsafe`），映射持久化到 `tokens.json`；gunicorn 多进程通过重载文件共享映射，最多 5000 条、FIFO 淘汰，超过 30 天的条目按需清理
-- 编码检测：chardet
 
 ## 目录结构
 
@@ -48,6 +47,8 @@ gunicorn -b :8080 app:app
 ```bash
 NOX_TOKEN_STORE=/var/lib/nox/tokens.json gunicorn -c gunicorn.conf.py -b :8080 app:app
 ```
+
+多 gunicorn worker 或多容器部署时，令牌存储必须位于**共享文件系统**上，否则各 worker 看到的映射不一致，部分链接会失效。此时应把 `NOX_TOKEN_STORE` 指向挂载的共享卷（例如上面的 `/var/lib/nox/tokens.json`）。写入由 `flock`（锁文件 `<NOX_TOKEN_STORE>.lock`）串行化，可保护同一主机上的多个 worker；`flock` 不保证跨主机互斥，多主机场景需要后端存储自身支持并发写入。
 
 注意：令牌是服务端随机生成的，服务重启后 `tokens.json` 仍在则链接继续有效；删除该文件会使已有链接失效。旧的 AES 加密书签不再可用，需要重新添加。
 

@@ -1,5 +1,11 @@
 import base64
 import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
 
 import pytest
 
@@ -128,3 +134,114 @@ def test_create_tokens_rebuilds_reverse_index_on_reload(store):
     tokens._tokens = {}
     tokens._reverse = {}
     assert tokens.create_token(ASCII_URL) == token
+
+
+_CHILD_SCRIPT = '''
+import os
+import sys
+import time
+
+import tokens
+
+worker = int(os.environ['WORKER_ID'])
+count = int(os.environ['TOKEN_COUNT'])
+worker_count = int(os.environ['WORKER_COUNT'])
+barrier_dir = os.environ['BARRIER_DIR']
+
+# Line every process up so their read-modify-write windows overlap.
+marker = os.path.join(barrier_dir, 'ready-' + str(worker))
+with open(marker, 'w'):
+    pass
+deadline = time.time() + 10
+while sum(
+    os.path.exists(os.path.join(barrier_dir, 'ready-' + str(i)))
+    for i in range(worker_count)
+) < worker_count:
+    if time.time() > deadline:
+        raise RuntimeError('worker barrier timed out')
+    time.sleep(0.001)
+
+for i in range(count):
+    tokens.create_tokens(['https://example.com/process-%d/%d' % (worker, i)])
+    # Widen the window between batches: without a cross-process lock each
+    # worker would keep overwriting a stale snapshot of the store.
+    time.sleep(0.005)
+'''
+
+
+def test_create_tokens_across_processes_no_token_loss(store, tmp_path):
+    """Separate processes with separate module state must not lose tokens."""
+    repo_root = Path(tokens.__file__).resolve().parent
+    script = tmp_path / 'child_create_tokens.py'
+    script.write_text(_CHILD_SCRIPT, encoding='utf-8')
+
+    worker_count = 4
+    per_worker = 10
+    barrier_dir = tmp_path / 'barrier'
+    barrier_dir.mkdir()
+    env = dict(os.environ)
+    env['NOX_TOKEN_STORE'] = str(store)
+    env['PYTHONPATH'] = os.pathsep.join(
+        [str(repo_root), env.get('PYTHONPATH', '')])
+    env['WORKER_COUNT'] = str(worker_count)
+    env['TOKEN_COUNT'] = str(per_worker)
+    env['BARRIER_DIR'] = str(barrier_dir)
+
+    children = []
+    for worker in range(worker_count):
+        child_env = dict(env, WORKER_ID=str(worker))
+        children.append(subprocess.Popen(
+            [sys.executable, str(script)],
+            env=child_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True,
+        ))
+    for worker, child in enumerate(children):
+        _, stderr = child.communicate(timeout=60)
+        assert child.returncode == 0, 'worker %d failed: %s' % (worker, stderr)
+
+    data = json.loads(store.read_text(encoding='utf-8'))
+    assert len(data) == worker_count * per_worker
+    expected = {
+        'https://example.com/process-%d/%d' % (worker, i)
+        for worker in range(worker_count) for i in range(per_worker)
+    }
+    assert {entry['url'] for entry in data.values()} == expected
+    # The parent has an empty cache here, so each lookup exercises the
+    # reload-on-miss path that must see tokens minted in sibling processes.
+    for token, entry in data.items():
+        assert tokens.resolve_token(token) == entry['url']
+
+
+def test_create_tokens_threaded_no_lost_updates(store):
+    """Concurrent threads in one process must not lose each other's tokens."""
+    thread_count = 8
+    per_thread = 10
+    barrier = threading.Barrier(thread_count)
+    created_by_thread = {}
+
+    def worker(index):
+        barrier.wait()
+        urls = [
+            'https://example.com/thread-%d/%d' % (index, i)
+            for i in range(per_thread)
+        ]
+        created_by_thread[index] = tokens.create_tokens(urls)
+
+    workers = [
+        threading.Thread(target=worker, args=(index,))
+        for index in range(thread_count)
+    ]
+    for thread in workers:
+        thread.start()
+    for thread in workers:
+        thread.join(timeout=30)
+        assert not thread.is_alive(), 'worker thread did not finish'
+
+    data = json.loads(store.read_text(encoding='utf-8'))
+    assert len(data) == thread_count * per_thread
+    for index, created in created_by_thread.items():
+        assert len(created) == per_thread
+        for i, token in enumerate(created):
+            url = 'https://example.com/thread-%d/%d' % (index, i)
+            assert data[token]['url'] == url
+            assert tokens.resolve_token(token) == url
