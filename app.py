@@ -2,9 +2,10 @@ import time
 
 import chardet as chardet
 import requests as requests
-from flask import Flask, request, render_template, jsonify
+from flask import Flask, request, render_template, jsonify, Response
+from urllib.parse import urljoin, quote, urlsplit
+from bs4 import BeautifulSoup
 from aes import decrypt, encrypt
-import bs4
 import os
 
 app = Flask(__name__)
@@ -54,7 +55,6 @@ headers = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:89.0) Gecko/20100101 Firefox/89.0",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
     "Accept-Language": "zh-CN",
-    "Accept-Encoding": "utf8",
 }
 
 
@@ -100,9 +100,7 @@ def url():
         app.logger.exception('URL decrypt failed')
         return render_error('链接解密失败，请检查参数是否正确', 400)
 
-    if target.startswith("https://"):
-        target = target.replace("https://", "http://", 1)
-    if not target.startswith("http://"):
+    if not urlsplit(target).scheme:
         target = f'http://{target}'
 
     try:
@@ -114,41 +112,33 @@ def url():
         return render_error('无法访问目标站点', 502)
 
     try:
-        html = res.content
-        soup = bs4.BeautifulSoup(html, "html.parser")
-        href_set = {item.get('href') for item in soup.find_all(href=True)}
-        replace_dict = {}
-        SS = '/url?url='
-        if not target.endswith('/'):
-            target += '/'
+        soup = BeautifulSoup(res.content, "html.parser")
+        for base_tag in soup.find_all("base"):
+            base_tag.decompose()
 
-        for item in href_set:
-            try:
-                if item.startswith('https://'):
-                    replace_dict[item] = f'{SS}{encrypt(item)}'
-                elif item.startswith('http://'):
-                    replace_dict[item] = f'{SS}{encrypt(item)}'
-                elif item.startswith('//'):
-                    replace_dict[item] = f'{SS}{encrypt(f"http:{item}")}'
-                elif item.startswith('/'):
-                    replace_dict[item] = f'{SS}{encrypt(f"http://{target}{item}")}'
-            except Exception:
-                pass
-
-        keys = list(replace_dict.keys())
-        keys.sort(key=lambda i: len(i), reverse=True)
-        heads = {'href="'}
-        for key in keys:
-            if len(key) <= 2:
-                break
-            for head in heads:
-                html = html.replace((head + key).encode(errors="ignore"),
-                                    (head + replace_dict[key]).encode(errors="ignore"))
+        scheme = urlsplit(res.url).scheme
+        for tag in soup.find_all(True):
+            for attr in ("href", "src", "action"):
+                value = tag.get(attr)
+                if not value:
+                    continue
+                value = value.strip()
+                if not value or value.startswith('#'):
+                    continue
+                if value.lower().startswith(('mailto:', 'javascript:', 'data:', 'tel:')):
+                    continue
+                if value.startswith('//'):
+                    value = f'{scheme}:{value}'
+                absolute = urljoin(res.url, value)
+                if urlsplit(absolute).scheme not in ('http', 'https'):
+                    continue
+                tag[attr] = "/url?url=" + quote(encrypt(absolute))
     except Exception:
         app.logger.exception('proxy render failed: %s', target)
         return render_error('页面处理失败', 500)
 
-    return html
+    return Response(str(soup), mimetype="text/html",
+                    headers={"Content-Type": "text/html; charset=utf-8"})
 
 
 @app.route('/cmd')

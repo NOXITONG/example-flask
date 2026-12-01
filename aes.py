@@ -7,8 +7,9 @@ key = 'T&PhF;S^4m,3hv07'
 
 
 def pad(data):
+    data = data.encode('utf-8')
     length = 16 - (len(data) % 16)
-    return data.encode(encoding='utf-8') + (chr(length) * length).encode(encoding='utf-8')
+    return data + bytes([length]) * length
 
 
 def unpad(data):
