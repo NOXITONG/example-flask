@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NOX工具箱</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: #f5f6f8;
+    color: #1f2329;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 20px 32px;
+    background: #fff;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, .06);
+  }
+  h1 { margin: 0; font-size: 22px; letter-spacing: 1px; }
+  .add-btn {
+    background: #2f6fed;
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    padding: 10px 18px;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .add-btn:hover { background: #2559c9; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 18px;
+    padding: 32px;
+  }
+  .card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    min-height: 130px;
+    padding: 18px;
+    background: #fff;
+    border-radius: 12px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .06);
+    cursor: pointer;
+    transition: transform .15s, box-shadow .15s;
+    user-select: none;
+  }
+  .card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, .12);
+  }
+  .icon {
+    width: 52px;
+    height: 52px;
+    border-radius: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 22px;
+    font-weight: 600;
+  }
+  .alias {
+    font-size: 15px;
+    font-weight: 500;
+    text-align: center;
+    word-break: break-all;
+  }
+  .card-actions {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: flex;
+    gap: 4px;
+  }
+  .card-actions button {
+    width: 28px;
+    height: 28px;
+    border: none;
+    border-radius: 7px;
+    background: rgba(0, 0, 0, .05);
+    color: #555;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .card-actions button:hover { background: rgba(0, 0, 0, .12); }
+  .empty {
+    grid-column: 1 / -1;
+    text-align: center;
+    color: #909399;
+    padding: 80px 0;
+    font-size: 15px;
+  }
+  .mask {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, .4);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 10;
+  }
+  .mask.show { display: flex; }
+  .modal {
+    width: 380px;
+    max-width: calc(100vw - 32px);
+    background: #fff;
+    border-radius: 12px;
+    padding: 24px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, .2);
+  }
+  .modal h2 { margin: 0 0 20px; font-size: 18px; }
+  .modal label { display: block; margin-bottom: 6px; font-size: 13px; color: #606266; }
+  .modal input {
+    width: 100%;
+    padding: 10px 12px;
+    margin-bottom: 16px;
+    border: 1px solid #dcdfe6;
+    border-radius: 8px;
+    font-size: 14px;
+    outline: none;
+  }
+  .modal input:focus { border-color: #2f6fed; }
+  .modal-footer { display: flex; justify-content: flex-end; gap: 10px; }
+  .btn {
+    padding: 9px 16px;
+    border: 1px solid #dcdfe6;
+    border-radius: 8px;
+    background: #fff;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .btn.primary { background: #2f6fed; color: #fff; border-color: #2f6fed; }
+  .btn.primary:hover { background: #2559c9; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NOX工具箱</h1>
+  <button class="add-btn" id="addBtn">+ 添加网页框</button>
+</header>
+
+<main class="grid" id="grid"></main>
+
+<div class="mask" id="mask">
+  <div class="modal">
+    <h2 id="modalTitle">添加网页框</h2>
+    <label for="aliasInput">别名</label>
+    <input id="aliasInput" placeholder="例如：GitHub" autocomplete="off">
+    <label for="urlInput">URL</label>
+    <input id="urlInput" placeholder="https://example.com" autocomplete="off">
+    <div class="modal-footer">
+      <button class="btn" id="cancelBtn">取消</button>
+      <button class="btn primary" id="saveBtn">保存</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const STORAGE_KEY = 'nox-toolbox-links';
+let links = loadLinks();
+let editingId = null;
+
+function loadLinks() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    const data = raw ? JSON.parse(raw) : [];
+    return Array.isArray(data) ? data : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveLinks() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(links));
+  render();
+}
+
+function uid() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  return String(Date.now()) + Math.random().toString(16).slice(2);
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+function render() {
+  const grid = document.getElementById('grid');
+  if (!links.length) {
+    grid.innerHTML = '<div class="empty">还没有网页框，点击右上角「添加网页框」开始。</div>';
+    return;
+  }
+  grid.innerHTML = links.map(item => {
+    const hue = Number(item.hue) || 0;
+    const gradient = `linear-gradient(135deg, hsl(${hue},70%,55%), hsl(${(hue + 40) % 360},70%,45%))`;
+    const glyph = escapeHtml((item.alias || '?').trim().charAt(0).toUpperCase());
+    return `
+      <div class="card" data-id="${escapeHtml(item.id)}">
+        <div class="card-actions">
+          <button title="编辑" data-act="edit">&#9998;</button>
+          <button title="删除" data-act="del">&times;</button>
+        </div>
+        <div class="icon" style="background:${gradient}">${glyph}</div>
+        <div class="alias">${escapeHtml(item.alias)}</div>
+      </div>`;
+  }).join('');
+}
+
+async function openLink(item) {
+  try {
+    const resp = await fetch('/api/encrypt?text=' + encodeURIComponent(item.url));
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const data = await resp.json();
+    window.location.href = '/url?url=' + encodeURIComponent(data.encrypted);
+  } catch (e) {
+    alert('加密失败：' + e.message);
+  }
+}
+
+document.getElementById('grid').addEventListener('click', (e) => {
+  const card = e.target.closest('.card');
+  if (!card) return;
+  const item = links.find(x => x.id === card.dataset.id);
+  if (!item) return;
+
+  const actionBtn = e.target.closest('[data-act]');
+  if (actionBtn) {
+    if (actionBtn.dataset.act === 'edit') {
+      openModal(item, false);
+    } else if (actionBtn.dataset.act === 'del') {
+      if (confirm('确定删除「' + item.alias + '」吗？')) {
+        links = links.filter(x => x.id !== item.id);
+        saveLinks();
+      }
+    }
+    return;
+  }
+  openLink(item);
+});
+
+const mask = document.getElementById('mask');
+const aliasInput = document.getElementById('aliasInput');
+const urlInput = document.getElementById('urlInput');
+
+function openModal(item, isNew) {
+  editingId = isNew ? null : item.id;
+  document.getElementById('modalTitle').textContent = isNew ? '添加网页框' : '编辑网页框';
+  aliasInput.value = isNew ? '' : item.alias;
+  urlInput.value = isNew ? '' : item.url;
+  mask.classList.add('show');
+  aliasInput.focus();
+}
+
+function closeModal() {
+  mask.classList.remove('show');
+  editingId = null;
+}
+
+document.getElementById('addBtn').onclick = () => openModal(null, true);
+document.getElementById('cancelBtn').onclick = closeModal;
+mask.addEventListener('click', (e) => {
+  if (e.target === mask) closeModal();
+});
+
+document.getElementById('saveBtn').onclick = () => {
+  const alias = aliasInput.value.trim();
+  const url = urlInput.value.trim();
+  if (!alias || !url) {
+    alert('别名和 URL 都不能为空');
+    return;
+  }
+  if (editingId) {
+    const item = links.find(x => x.id === editingId);
+    if (item) {
+      item.alias = alias;
+      item.url = url;
+    }
+  } else {
+    links.push({ id: uid(), alias, url, hue: Math.floor(Math.random() * 360) });
+  }
+  saveLinks();
+  closeModal();
+};
+
+render();
+</script>
+</body>
+</html>

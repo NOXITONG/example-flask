@@ -2,7 +2,7 @@ import time
 
 import chardet as chardet
 import requests as requests
-from flask import Flask, request
+from flask import Flask, request, render_template, jsonify
 from aes import decrypt, encrypt
 import bs4
 import os
@@ -12,8 +12,14 @@ app.config['JSON_AS_ASCII'] = False
 
 
 @app.route('/')
-def hello_world():
-    return 'URL'
+def index():
+    return render_template('index.html')
+
+
+@app.route('/api/encrypt')
+def api_encrypt():
+    text = request.args.get('text', '')
+    return jsonify({'encrypted': encrypt(text)})
 
 
 # headers = {
