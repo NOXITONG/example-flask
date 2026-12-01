@@ -1,6 +1,6 @@
 workers = 2
 worker_class = "gthread"
-threads = 4
+threads = 8
 timeout = 60
 graceful_timeout = 30
 keepalive = 5
