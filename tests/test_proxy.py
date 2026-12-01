@@ -26,11 +26,14 @@ HTML = '''<!DOCTYPE html>
 
 class FakeResponse:
     def __init__(self, content, url, status_code=200,
-                 content_type="text/html; charset=utf-8", encoding="utf-8"):
+                 content_type="text/html; charset=utf-8", encoding="utf-8",
+                 headers=None):
         self.content = content
         self.url = url
         self.status_code = status_code
         self.headers = {"Content-Type": content_type}
+        if headers:
+            self.headers.update(headers)
         self.encoding = encoding
 
 
@@ -63,6 +66,7 @@ def _resolve_from(proxied):
 def test_proxy_rewrites_links(client, get_calls):
     response = client.get(_proxy_url())
     assert response.status_code == 200
+    assert response.headers['Cache-Control'] == 'private, max-age=60'
 
     # The resolved https:// target is forwarded untouched, with config timeout.
     assert len(get_calls) == 1
@@ -103,6 +107,7 @@ def test_proxy_css_rewrites_url_and_keeps_css_mimetype(client, monkeypatch):
     response = client.get(_proxy_url())
     assert response.status_code == 200
     assert response.mimetype == 'text/css'
+    assert response.headers['Cache-Control'] == 'public, max-age=3600'
 
     body = response.get_data(as_text=True)
     assert '/img/bg.png' not in body
@@ -140,6 +145,7 @@ def test_proxy_binary_response_preserves_bytes_and_content_type(client, monkeypa
     response = client.get(_proxy_url())
     assert response.status_code == 200
     assert response.content_type == 'image/png'
+    assert response.headers['Cache-Control'] == 'public, max-age=3600'
     assert response.get_data() == png
 
 
@@ -151,7 +157,11 @@ def test_proxy_html_rewrites_srcset_and_preserves_descriptors(client, monkeypatc
     assert response.status_code == 200
     assert response.mimetype == 'text/html'
 
-    soup = BeautifulSoup(response.get_data(as_text=True), 'html.parser')
+    body = response.get_data(as_text=True)
+    # lxml invents an HTML 4 doctype for documents without one; do not emit it.
+    assert '<!DOCTYPE' not in body.upper()
+
+    soup = BeautifulSoup(body, 'html.parser')
     srcset = soup.find('img')['srcset']
     rewritten = []
     for candidate in srcset.split(','):
@@ -193,4 +203,94 @@ def test_proxy_many_links_saves_once_and_shares_tokens(client, monkeypatch):
     assert len(save_calls) == 1
     assert {resolve_token(token) for token in found} == {
         f'https://example.org/bulk/{i}' for i in range(10)
+    }
+
+
+def test_proxy_html_preserves_doctype_script_style_and_entities(client, monkeypatch):
+    html = (
+        '<!DOCTYPE html>\n'
+        '<html><head><script>if (a < b && c > d) { x = "a&b"; }</script>'
+        '<style>a>b { color: red; }</style></head><body>'
+        '<a href="/x?a=1&amp;b=2" title=\'he said "hi" & bye\'>link</a>'
+        '<br><img src="/p.png">'
+        '</body></html>'
+    )
+    _fake_get(monkeypatch, FakeResponse(html.encode('utf-8'), PAGE_URL))
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+
+    body = response.get_data(as_text=True)
+    assert body.startswith('<!DOCTYPE html>')
+    soup = BeautifulSoup(body, 'html.parser')
+    assert soup.script.string == 'if (a < b && c > d) { x = "a&b"; }'
+    assert soup.style.string == 'a>b { color: red; }'
+    link = soup.find('a')
+    assert link['title'] == 'he said "hi" & bye'
+    assert _resolve_from(link['href']) == 'https://example.org/x?a=1&b=2'
+    assert soup.find('br') is not None
+    assert soup.find('img')['src'].startswith('/url?t=')
+
+
+@pytest.mark.parametrize('upstream', [
+    'no-store',
+    'no-cache',
+    'private, no-store, max-age=0',
+    'NO-CACHE, must-revalidate',
+])
+def test_proxy_preserves_upstream_no_cache_headers(client, monkeypatch, upstream):
+    _fake_get(monkeypatch, FakeResponse(
+        b'<html><body><a href="/x">x</a></body></html>', PAGE_URL,
+        headers={'Cache-Control': upstream}))
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+    assert response.headers['Cache-Control'] == upstream
+
+
+@pytest.mark.parametrize(('content_type', 'expected'), [
+    ('text/html; charset=utf-8', 'private, max-age=60'),
+    ('text/css; charset=utf-8', 'public, max-age=3600'),
+    ('image/png', 'public, max-age=3600'),
+])
+def test_proxy_replaces_ordinary_upstream_cache_headers(
+        client, monkeypatch, content_type, expected):
+    payload = (b'<html><body>x</body></html>' if 'html' in content_type
+               else b'body{color:red}' if 'css' in content_type else b'\x89PNG')
+    _fake_get(monkeypatch, FakeResponse(
+        payload, IMAGE_URL, content_type=content_type,
+        headers={'Cache-Control': 'public, max-age=5'}))
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+    assert response.headers['Cache-Control'] == expected
+
+
+def test_proxy_large_html_page_saves_once(client, monkeypatch):
+    import tokens as tokens_module
+
+    html = ('<html><body>' + ''.join(
+        f'<a href="/large/{i % 10}">L{i}</a>' for i in range(100)
+    ) + '</body></html>')
+    _fake_get(monkeypatch, FakeResponse(html.encode('utf-8'), PAGE_URL))
+
+    save_calls = []
+    original_save = tokens_module._save_unlocked
+
+    def counted_save():
+        save_calls.append(1)
+        original_save()
+
+    monkeypatch.setattr(tokens_module, '_save_unlocked', counted_save)
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+
+    body = response.get_data(as_text=True)
+    found = re.findall(r'/url\?t=([A-Za-z0-9_-]+)', body)
+    assert len(found) == 100
+    assert len(set(found)) == 10
+    assert len(save_calls) == 1
+    assert {resolve_token(token) for token in found} == {
+        f'https://example.org/large/{i}' for i in range(10)
     }

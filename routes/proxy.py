@@ -2,8 +2,8 @@ import re
 from urllib.parse import urljoin, urlsplit
 
 import requests
-from bs4 import BeautifulSoup
 from flask import Blueprint, Response, current_app, request
+from lxml import html as lxml_html
 
 from config import REQUEST_TIMEOUT, headers
 from errors import render_error
@@ -12,6 +12,10 @@ from tokens import create_tokens, resolve_token
 proxy_bp = Blueprint('proxy', __name__)
 
 CSS_URL_RE = re.compile(r'url\(\s*(["\']?)(.*?)\1\s*\)', re.IGNORECASE | re.DOTALL)
+DOCTYPE_RE = re.compile(rb'<\s*!doctype\b', re.IGNORECASE)
+NO_CACHE_RE = re.compile(r'\b(?:no-cache|no-store)\b', re.IGNORECASE)
+HTML_TYPES = ('text/html', 'application/xhtml+xml')
+LINK_ATTRS = ('href', 'src', 'action')
 
 
 def _absolute_url(value, base_url, scheme):
@@ -31,6 +35,15 @@ def _absolute_url(value, base_url, scheme):
     if urlsplit(absolute).scheme not in ('http', 'https'):
         return None
     return absolute
+
+
+def _cache_control(normalized_type, upstream):
+    """Respect an upstream no-cache/no-store, otherwise set our own policy."""
+    if upstream and NO_CACHE_RE.search(upstream):
+        return upstream
+    if normalized_type in HTML_TYPES:
+        return 'private, max-age=60'
+    return 'public, max-age=3600'
 
 
 def _token_map(urls):
@@ -61,6 +74,71 @@ def _rewrite_css_url(match, base_url, scheme, token_map):
     return f'url({quote_char}/url?t={token_map[absolute]}{quote_char})'
 
 
+def _srcset_candidates(value):
+    """Yield (url, descriptor, original candidate) for each srcset entry."""
+    for candidate in value.split(','):
+        candidate = candidate.strip()
+        if not candidate:
+            continue
+        parts = candidate.split()
+        yield parts[0], ' '.join(parts[1:]), candidate
+
+
+def _parse_html(content):
+    """Parse upstream bytes, drop <base> tags and report the real doctype.
+
+    lxml synthesizes an HTML 4 doctype for documents that had none, so only
+    pass a doctype through to serialization when the upstream bytes had one.
+    """
+    doc = lxml_html.document_fromstring(content)
+    doctype = (doc.getroottree().docinfo.doctype
+               if DOCTYPE_RE.search(content[:1024]) else '')
+    for base_tag in doc.xpath('//base'):
+        base_tag.drop_tree()
+    return doc, doctype
+
+
+def _collect_html_urls(doc, base_url, scheme, collected,
+                       link_targets, srcset_targets):
+    """First pass: resolve every URL once and remember where it belongs."""
+    for element in doc.iter('*'):
+        for attr in LINK_ATTRS:
+            value = element.get(attr)
+            if not value:
+                continue
+            absolute = _absolute_url(value, base_url, scheme)
+            if absolute is not None:
+                collected.append(absolute)
+                link_targets.append((element, attr, absolute))
+
+        srcset = element.get('srcset')
+        if not srcset:
+            continue
+        entries = []
+        for url_part, descriptor, candidate in _srcset_candidates(srcset):
+            absolute = _absolute_url(url_part, base_url, scheme)
+            if absolute is not None:
+                collected.append(absolute)
+            entries.append((absolute, descriptor, candidate))
+        srcset_targets.append((element, entries))
+
+
+def _rewrite_html_urls(link_targets, srcset_targets, token_map):
+    """Second pass: apply replacements using the pre-built token map."""
+    for element, attr, absolute in link_targets:
+        element.set(attr, '/url?t=' + token_map[absolute])
+
+    for element, entries in srcset_targets:
+        candidates = []
+        for absolute, descriptor, candidate in entries:
+            if absolute is None:
+                candidates.append(candidate)
+            else:
+                candidates.append('/url?t=' + token_map[absolute]
+                                  + (' ' + descriptor if descriptor else ''))
+        element.set('srcset', ', '.join(candidates))
+
+
 @proxy_bp.route('/url')
 def url():
     t = request.args.get("t")
@@ -81,11 +159,13 @@ def url():
 
     content_type = res.headers.get("Content-Type", "")
     normalized_type = content_type.lower().split(';', 1)[0].strip()
+    cache_control = _cache_control(normalized_type,
+                                   res.headers.get('Cache-Control'))
 
     # Non-HTML resources must keep their real content type and exact bytes;
     # CSS is the one exception where embedded url(...) references need rewriting.
-    if normalized_type not in ("text/html", "application/xhtml+xml"):
-        if normalized_type == "text/css":
+    if normalized_type not in HTML_TYPES:
+        if normalized_type == 'text/css':
             try:
                 css_text = res.content.decode(res.encoding or "utf-8", errors="replace")
                 base_url = res.url
@@ -103,72 +183,33 @@ def url():
             except Exception:
                 current_app.logger.exception('proxy css render failed: %s', target)
                 return render_error('页面处理失败', 500)
-            return Response(css_text, mimetype="text/css")
-        return Response(res.content, content_type=content_type)
+            return Response(css_text, mimetype="text/css",
+                            headers={"Cache-Control": cache_control})
+        return Response(res.content, content_type=content_type,
+                        headers={"Cache-Control": cache_control})
 
     try:
-        soup = BeautifulSoup(res.content, "html.parser")
-        for base_tag in soup.find_all("base"):
-            base_tag.decompose()
-
+        doc, doctype = _parse_html(res.content)
         scheme = urlsplit(res.url).scheme
 
-        # First pass: gather every absolute URL that needs a proxy token.
-        collected = []
-        for tag in soup.find_all(True):
-            for attr in ("href", "src", "action"):
-                value = tag.get(attr)
-                if not value:
-                    continue
-                absolute = _absolute_url(value, res.url, scheme)
-                if absolute is not None:
-                    collected.append(absolute)
-
-            srcset = tag.get('srcset')
-            if not srcset:
-                continue
-            for candidate in srcset.split(','):
-                candidate = candidate.strip()
-                if not candidate:
-                    continue
-                absolute = _absolute_url(candidate.split()[0], res.url, scheme)
-                if absolute is not None:
-                    collected.append(absolute)
-
         # One lock, one possible store write for the whole page.
+        collected = []
+        link_targets = []
+        srcset_targets = []
+        _collect_html_urls(doc, res.url, scheme, collected,
+                           link_targets, srcset_targets)
         token_map = _token_map(collected)
 
         # Second pass: apply the replacements using the pre-built mapping.
-        for tag in soup.find_all(True):
-            for attr in ("href", "src", "action"):
-                value = tag.get(attr)
-                if not value:
-                    continue
-                absolute = _absolute_url(value, res.url, scheme)
-                if absolute is not None:
-                    tag[attr] = '/url?t=' + token_map[absolute]
-
-            srcset = tag.get('srcset')
-            if not srcset:
-                continue
-            candidates = []
-            for candidate in srcset.split(','):
-                candidate = candidate.strip()
-                if not candidate:
-                    continue
-                parts = candidate.split()
-                url_part = parts[0]
-                descriptor = ' '.join(parts[1:])
-                absolute = _absolute_url(url_part, res.url, scheme)
-                if absolute is None:
-                    candidates.append(candidate)
-                else:
-                    candidates.append('/url?t=' + token_map[absolute]
-                                      + (' ' + descriptor if descriptor else ''))
-            tag['srcset'] = ', '.join(candidates)
+        _rewrite_html_urls(link_targets, srcset_targets, token_map)
+        serialize_kwargs = {'encoding': 'unicode', 'method': 'html'}
+        if doctype:
+            serialize_kwargs['doctype'] = doctype
+        body = lxml_html.tostring(doc, **serialize_kwargs)
     except Exception:
         current_app.logger.exception('proxy render failed: %s', target)
         return render_error('页面处理失败', 500)
 
-    return Response(str(soup), mimetype="text/html",
-                    headers={"Content-Type": "text/html; charset=utf-8"})
+    return Response(body, mimetype="text/html",
+                    headers={"Content-Type": "text/html; charset=utf-8",
+                             "Cache-Control": cache_control})
