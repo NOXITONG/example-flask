@@ -10,6 +10,23 @@ import os
 app = Flask(__name__)
 app.config['JSON_AS_ASCII'] = False
 
+# (连接超时, 读取超时) 秒
+REQUEST_TIMEOUT = (5, 15)
+
+
+def render_error(message, code=500):
+    return render_template('error.html', message=message, code=code), code
+
+
+@app.errorhandler(404)
+def page_not_found(e):
+    return render_error('页面不存在', 404)
+
+
+@app.errorhandler(500)
+def server_error(e):
+    return render_error('服务内部错误', 500)
+
 
 @app.route('/')
 def index():
@@ -70,40 +87,37 @@ def content_decode(string):
 
 @app.route('/url')
 def url():
-    if True:
-        encoding = request.args.get("encoding")
-        if encoding is None:
-            encoding = 'utf8'
-        print('*******', encoding)
-        # try:
-        url = request.args.get("url").replace(' ', '+')
-        # print("before", url)
-        url = decrypt(url)
-        # print("after", url)
-        if url.startswith("https://"):
-            url = url.replace("https://", "http://")
-        if not url.startswith("http://"):
-            url = f'http://{url}'
-        # print("finally", url)
-        res = requests.get(url=url, headers=headers)
-        # print(res.content)
-        # print(res.content.decode('utf8',"ignore"))
-        # print(res.content.decode(errors="ignore").encode(encoding='utf-8',errors="ignore"))
-        # html = content_decode(res.content).encode(encoding=encoding)  # .encode(encoding='utf-8', errors="ignore")
-        html = res.content  # .encode(encoding='utf-8', errors="ignore")
-        # res.encoding = 'UTF-8'
-        # html = res.text
+    raw_url = request.args.get("url")
+    if not raw_url:
+        return render_error('缺少 url 参数', 400)
 
-        # with open(f"html/{url}.html", 'w') as f:
-        #     f.write(html)
-        # try:
+    try:
+        target = decrypt(raw_url.replace(' ', '+'))
+    except Exception:
+        app.logger.exception('URL decrypt failed')
+        return render_error('链接解密失败，请检查参数是否正确', 400)
+
+    if target.startswith("https://"):
+        target = target.replace("https://", "http://", 1)
+    if not target.startswith("http://"):
+        target = f'http://{target}'
+
+    try:
+        res = requests.get(url=target, headers=headers, timeout=REQUEST_TIMEOUT)
+    except requests.exceptions.Timeout:
+        return render_error('目标站点响应超时，请稍后重试', 504)
+    except requests.exceptions.RequestException:
+        app.logger.exception('proxy fetch failed: %s', target)
+        return render_error('无法访问目标站点', 502)
+
+    try:
+        html = res.content
         soup = bs4.BeautifulSoup(html, "html.parser")
         href_set = {item.get('href') for item in soup.find_all(href=True)}
         replace_dict = {}
-        # print(href_set)
         SS = '/url?url='
-        if not url.endswith('/'):
-            url += '/'
+        if not target.endswith('/'):
+            target += '/'
 
         for item in href_set:
             try:
@@ -114,8 +128,8 @@ def url():
                 elif item.startswith('//'):
                     replace_dict[item] = f'{SS}{encrypt(f"http:{item}")}'
                 elif item.startswith('/'):
-                    replace_dict[item] = f'{SS}{encrypt(f"http://{url}{item}")}'
-            except:
+                    replace_dict[item] = f'{SS}{encrypt(f"http://{target}{item}")}'
+            except Exception:
                 pass
 
         keys = list(replace_dict.keys())
@@ -124,14 +138,13 @@ def url():
         for key in keys:
             if len(key) <= 2:
                 break
-            print("=======", key, replace_dict[key])
             for head in heads:
-                # html = html.replace(head + key, head + replace_dict[key])
                 html = html.replace((head + key).encode(errors="ignore"),
                                     (head + replace_dict[key]).encode(errors="ignore"))
-    # except Exception as e:
-    #     print("ERROR", e)
-    #     html = "ERROR " + str(e).replace('\n', '<br>')
+    except Exception:
+        app.logger.exception('proxy render failed: %s', target)
+        return render_error('页面处理失败', 500)
+
     return html
 
 
