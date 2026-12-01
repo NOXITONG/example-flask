@@ -2,7 +2,8 @@
 
 Tokens are short, URL-safe random strings.  The token -> URL mapping is kept
 in memory and persisted to a JSON file so that separate gunicorn workers can
-resolve each other's tokens.
+resolve each other's tokens.  A reverse url -> token index lets repeated URLs
+reuse one token without re-reading or re-writing the store for every link.
 """
 
 import json
@@ -21,17 +22,31 @@ MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 
 _lock = threading.Lock()
 _tokens = {}  # token -> {"url": str, "created": epoch seconds}
+_reverse = {}  # url -> token, rebuilt from _tokens on every load
+
+
+def _rebuild_reverse_unlocked():
+    """Rebuild the url -> token index from the forward mapping."""
+    global _reverse
+    reverse = {}
+    for token, entry in _tokens.items():
+        url = entry.get('url') if isinstance(entry, dict) else None
+        if isinstance(url, str):
+            reverse[url] = token
+    _reverse = reverse
 
 
 def _load_unlocked():
-    """Replace the in-memory mapping with the current contents of the store."""
+    """Replace both in-memory mappings with the current contents of the store."""
     global _tokens
     try:
         with TOKEN_STORE.open('r', encoding='utf-8') as handle:
             data = json.load(handle)
     except (OSError, ValueError):
+        _rebuild_reverse_unlocked()
         return
     if not isinstance(data, dict):
+        _rebuild_reverse_unlocked()
         return
     cleaned = {}
     for token, entry in data.items():
@@ -40,6 +55,7 @@ def _load_unlocked():
         elif isinstance(entry, str):
             cleaned[token] = {'url': entry, 'created': time.time()}
     _tokens = cleaned
+    _rebuild_reverse_unlocked()
 
 
 def _save_unlocked():
@@ -63,26 +79,68 @@ def _save_unlocked():
 
 def _drop_expired_unlocked():
     now = time.time()
-    for token, entry in list(_tokens.items()):
-        created = entry.get('created')
-        if created is not None and now - created > MAX_AGE_SECONDS:
-            _tokens.pop(token, None)
+    expired = [
+        token for token, entry in _tokens.items()
+        if isinstance(entry, dict) and entry.get('created') is not None
+        and now - entry['created'] > MAX_AGE_SECONDS
+    ]
+    if not expired:
+        return
+    for token in expired:
+        _tokens.pop(token, None)
+    _rebuild_reverse_unlocked()
+
+
+def _enforce_cap_unlocked():
+    """Drop expired entries first, then evict oldest until within the cap."""
+    _drop_expired_unlocked()
+    while len(_tokens) > MAX_ENTRIES:
+        oldest = next(iter(_tokens))
+        _tokens.pop(oldest, None)
+    _rebuild_reverse_unlocked()
+
+
+def create_tokens(urls) -> list:
+    """Return a token for each URL in *urls*, in the same order.
+
+    The whole batch holds the lock once, reloads from disk at most once on a
+    cache miss (so tokens minted by sibling workers are visible), reuses any
+    live token already in the reverse index, and writes the store at most once
+    and only when something actually changed.
+    """
+    urls = list(urls)
+    with _lock:
+        if any(url not in _reverse for url in urls):
+            _load_unlocked()
+
+        now = time.time()
+        result = []
+        changed = False
+        for url in urls:
+            token = _reverse.get(url)
+            entry = _tokens.get(token) if token is not None else None
+            created = entry.get('created') if isinstance(entry, dict) else None
+            expired = created is not None and now - created > MAX_AGE_SECONDS
+            if token is None or entry is None or expired:
+                if expired and token is not None:
+                    _tokens.pop(token, None)
+                token = secrets.token_urlsafe(10)
+                while token in _tokens:
+                    token = secrets.token_urlsafe(10)
+                _tokens[token] = {'url': url, 'created': now}
+                _reverse[url] = token
+                changed = True
+            result.append(token)
+
+        if changed:
+            _enforce_cap_unlocked()
+            _save_unlocked()
+        return result
 
 
 def create_token(url: str) -> str:
     """Store *url* under a fresh opaque token and return that token."""
-    with _lock:
-        # Merge in anything another worker created since our last write.
-        _load_unlocked()
-        token = secrets.token_urlsafe(10)
-        while token in _tokens:
-            token = secrets.token_urlsafe(10)
-        _tokens[token] = {'url': url, 'created': time.time()}
-        while len(_tokens) > MAX_ENTRIES:
-            oldest = next(iter(_tokens))
-            _tokens.pop(oldest, None)
-        _save_unlocked()
-    return token
+    return create_tokens([url])[0]
 
 
 def resolve_token(token: str):

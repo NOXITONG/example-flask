@@ -15,7 +15,22 @@ def store(monkeypatch, tmp_path):
     path = tmp_path / 'tokens.json'
     monkeypatch.setattr(tokens, 'TOKEN_STORE', path)
     monkeypatch.setattr(tokens, '_tokens', {})
+    monkeypatch.setattr(tokens, '_reverse', {})
     return path
+
+
+@pytest.fixture
+def save_calls(monkeypatch):
+    """Count calls to the token-store's atomic save routine."""
+    calls = []
+    original = tokens._save_unlocked
+
+    def counted():
+        calls.append(1)
+        original()
+
+    monkeypatch.setattr(tokens, '_save_unlocked', counted)
+    return calls
 
 
 @pytest.mark.parametrize('url', [ASCII_URL, CHINESE_URL])
@@ -75,3 +90,41 @@ def test_expired_token_is_not_resolved(store, monkeypatch):
     token = tokens.create_token(ASCII_URL)
     monkeypatch.setattr(tokens, 'MAX_AGE_SECONDS', -1)
     assert tokens.resolve_token(token) is None
+
+
+def test_create_tokens_batch_saves_once(store, save_calls):
+    urls = [f'https://example.com/batch/{i}' for i in range(10)]
+    created = tokens.create_tokens(urls)
+    assert len(created) == 10
+    assert len(set(created)) == 10
+    assert [tokens.resolve_token(token) for token in created] == urls
+    assert len(save_calls) == 1
+
+
+def test_create_tokens_reuses_token_across_calls(store, save_calls):
+    first = tokens.create_tokens([ASCII_URL])
+    second = tokens.create_tokens([ASCII_URL])
+    third = tokens.create_tokens([ASCII_URL, ASCII_URL])
+    assert first == second
+    assert third == first * 2
+    assert len(save_calls) == 1  # only the first call minted anything
+
+
+def test_create_tokens_mixed_batch_saves_once(store, save_calls):
+    existing = tokens.create_tokens([ASCII_URL])[0]
+    save_calls.clear()
+
+    fresh = [f'https://example.com/mixed/{i}' for i in range(3)]
+    created = tokens.create_tokens([fresh[0], ASCII_URL, fresh[1],
+                                    ASCII_URL, fresh[2]])
+    assert created[1] == created[3] == existing
+    assert len(set(created)) == 4
+    assert len(save_calls) == 1
+
+
+def test_create_tokens_rebuilds_reverse_index_on_reload(store):
+    token = tokens.create_token(ASCII_URL)
+    # Simulate a fresh worker that has not loaded the store yet.
+    tokens._tokens = {}
+    tokens._reverse = {}
+    assert tokens.create_token(ASCII_URL) == token

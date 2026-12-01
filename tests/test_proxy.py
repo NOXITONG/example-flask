@@ -162,3 +162,35 @@ def test_proxy_html_rewrites_srcset_and_preserves_descriptors(client, monkeypatc
         ('https://example.org/a.png', '1x'),
         ('https://example.org/b.png', '2x'),
     ]
+
+
+def test_proxy_many_links_saves_once_and_shares_tokens(client, monkeypatch):
+    import tokens as tokens_module
+
+    html = ('<html><body>' + ''.join(
+        f'<a href="/bulk/{i % 10}">L{i}</a>' for i in range(20)
+    ) + '</body></html>')
+    _fake_get(monkeypatch, FakeResponse(html.encode('utf-8'), PAGE_URL))
+
+    target = _proxy_url()
+
+    save_calls = []
+    original_save = tokens_module._save_unlocked
+
+    def counted_save():
+        save_calls.append(1)
+        original_save()
+
+    monkeypatch.setattr(tokens_module, '_save_unlocked', counted_save)
+
+    response = client.get(target)
+    assert response.status_code == 200
+
+    body = response.get_data(as_text=True)
+    found = re.findall(r'/url\?t=([A-Za-z0-9_-]+)', body)
+    assert len(found) == 20
+    assert len(set(found)) == 10  # repeated URLs share one token
+    assert len(save_calls) == 1
+    assert {resolve_token(token) for token in found} == {
+        f'https://example.org/bulk/{i}' for i in range(10)
+    }
