@@ -1,12 +1,50 @@
+import gzip
 from datetime import datetime
 
-from flask import Flask
+from flask import Flask, request
 
 from errors import register_error_handlers
 from routes.api import api_bp
 from routes.cmd import cmd_bp
 from routes.main import main_bp
 from routes.proxy import proxy_bp
+
+COMPRESSIBLE_MIMETYPES = frozenset({
+    'text/html', 'text/css', 'text/plain',
+    'application/javascript', 'text/javascript',
+    'application/json', 'image/svg+xml',
+})
+MIN_COMPRESS_BYTES = 500
+
+
+def _accepts_gzip():
+    header = request.headers.get('Accept-Encoding', '').lower()
+    for token in header.split(','):
+        encoding, _, params = token.strip().partition(';')
+        if encoding.strip() != 'gzip':
+            continue
+        if any(param.strip() == 'q=0' for param in params.split(';')):
+            continue
+        return True
+    return False
+
+
+def _gzip_response(response):
+    if (not _accepts_gzip()
+            or 'Content-Encoding' in response.headers
+            or response.mimetype not in COMPRESSIBLE_MIMETYPES
+            or response.is_streamed
+            or request.method == 'HEAD'):
+        return response
+
+    body = response.get_data()
+    if len(body) < MIN_COMPRESS_BYTES:
+        return response
+
+    response.set_data(gzip.compress(body))
+    response.headers['Content-Encoding'] = 'gzip'
+    response.vary.add('Accept-Encoding')
+    return response
 
 
 def create_app():
@@ -19,6 +57,7 @@ def create_app():
     app.register_blueprint(proxy_bp)
     app.register_blueprint(cmd_bp)
     register_error_handlers(app)
+    app.after_request(_gzip_response)
     return app
 
 
