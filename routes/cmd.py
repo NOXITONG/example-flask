@@ -1,6 +1,5 @@
 import os
 import subprocess
-import tempfile
 
 from flask import Blueprint, request
 
@@ -24,18 +23,7 @@ def cmd():
     if command is None:
         return render_error('链接无效或已过期', 400)
 
-    # Write the process list to a temp file (app root may be read-only).
-    with tempfile.NamedTemporaryFile(prefix='cmd-', suffix='.log',
-                                     delete=False) as handle:
-        log_path = handle.name
-    try:
-        with open(log_path, 'w') as out:
-            subprocess.run(['ps', '-ef'], stdout=out, check=False)
-        with open(log_path, 'r') as f:
-            ret = '<br>'.join(f.readlines())
-    finally:
-        try:
-            os.unlink(log_path)
-        except OSError:
-            pass
-    return ret
+    # Capture stdout directly; no temp file, no shell.
+    result = subprocess.run(['ps', '-ef'], capture_output=True,
+                           text=True, check=False)
+    return '<br>'.join(result.stdout.splitlines())

@@ -4,8 +4,8 @@ from collections import OrderedDict
 from urllib.parse import urljoin, urlsplit
 
 import requests
-from bs4 import BeautifulSoup
 from flask import Blueprint, Response, current_app, jsonify, request
+from lxml import html as lxml_html
 
 from config import headers
 import safeurl
@@ -113,11 +113,15 @@ def _read_limited(res):
 
 
 def _find_icon_url(page_url, body):
-    soup = BeautifulSoup(body, 'html.parser')
-    for link in soup.find_all('link'):
-        rel = set(' '.join(link.get('rel') or []).lower().split())
+    """Return the first safe absolute icon URL declared by the page."""
+    try:
+        doc = lxml_html.fromstring(body)
+    except ValueError:
+        return urljoin(page_url, '/favicon.ico')
+    for link in doc.iter('link'):
+        rel = ' '.join((link.get('rel') or '').lower().split())
         href = (link.get('href') or '').strip()
-        if not href or 'icon' not in rel:
+        if not href or 'icon' not in rel.split():
             continue
         absolute = urljoin(page_url, href)
         if not _normalize_url(absolute):

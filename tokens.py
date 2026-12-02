@@ -61,6 +61,18 @@ _lock = threading.Lock()
 _tokens = {}  # token -> {"url": str, "created": epoch seconds}
 _reverse = {}  # url -> token, maintained incrementally
 _last_cleanup_time = 0.0
+# Cheap identity of the on-disk store; skipping a reload when this matches
+# avoids re-parsing the whole JSON file on every proxied page.
+_store_sig = None
+
+
+def _store_signature():
+    """Return (mtime_ns, size, inode) of the store file, or None if unreadable."""
+    try:
+        stat = TOKEN_STORE.stat()
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
 
 
 def _lock_path():
@@ -124,7 +136,7 @@ def _rebuild_reverse_unlocked():
 
 def _load_unlocked():
     """Replace both in-memory mappings with the current contents of the store."""
-    global _tokens
+    global _tokens, _store_sig
     try:
         with TOKEN_STORE.open('r', encoding='utf-8') as handle:
             data = json.load(handle)
@@ -142,10 +154,12 @@ def _load_unlocked():
             cleaned[token] = {'url': entry, 'created': time.time()}
     _tokens = cleaned
     _rebuild_reverse_unlocked()
+    _store_sig = _store_signature()
 
 
 def _save_unlocked():
     """Persist the mapping atomically so readers never see a partial file."""
+    global _store_sig
     TOKEN_STORE.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(
         dir=str(TOKEN_STORE.parent), prefix='.tokens-', suffix='.tmp')
@@ -155,6 +169,7 @@ def _save_unlocked():
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_path, TOKEN_STORE)
+        _store_sig = _store_signature()
     except BaseException:
         try:
             os.unlink(tmp_path)
@@ -204,10 +219,12 @@ def create_tokens(urls) -> list:
     urls = list(urls)
     with _lock:
         with _file_lock():
-            # Reload under the file lock: a sibling worker may have replaced
-            # the store since our last read.  This is still one read+one write
-            # per batch, and the reverse index is rebuilt from what we load.
-            _load_unlocked()
+            # Reload under the file lock only when the file actually changed
+            # since our last read: a sibling worker may have replaced the
+            # store, but most pages hit tokens we already have, so the stat
+            # signature skips the full JSON re-parse in the common case.
+            if _store_sig != _store_signature():
+                _load_unlocked()
 
             now = time.time()
             result = []
@@ -252,9 +269,11 @@ def resolve_token(token: str):
         if entry is None:
             # A different process may have just minted the token.  Take the
             # cross-process lock (thread lock first) so the fresh disk read
-            # cannot race a sibling worker's replace.
+            # cannot race a sibling worker's replace; the stat signature
+            # skips the re-parse when nothing changed on disk.
             with _file_lock():
-                _load_unlocked()
+                if _store_sig != _store_signature():
+                    _load_unlocked()
                 _maybe_drop_expired_unlocked()
                 entry = _tokens.get(token)
                 if entry is not None and _is_expired(entry):

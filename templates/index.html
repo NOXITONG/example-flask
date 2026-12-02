@@ -379,8 +379,7 @@ function renderCategoryOptions() {
   categoryFilter.value = categories.includes(previous) ? previous : ALL_CATEGORIES;
 }
 
-function render() {
-  renderCategoryOptions();
+function renderGrid() {
   const visible = getVisibleLinks();
   if (!visible.length) {
     const message = links.length ? '没有匹配的网页框。' : '还没有网页框，点击右上角「添加网页框」开始。';
@@ -406,6 +405,11 @@ function render() {
         <div class="category">${escapeHtml(getCategory(item))}</div>
       </div>`;
   }).join('');
+}
+
+function render() {
+  renderCategoryOptions();
+  renderGrid();
 }
 
 function showToast(message) {
@@ -515,7 +519,9 @@ document.getElementById('themeBtn').onclick = () => {
 let searchTimer = null;
 searchInput.addEventListener('input', () => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(render, 200);
+  // Filtering only touches the grid; the category select does not depend on
+  // the query, so skip rebuilding it on every keystroke.
+  searchTimer = setTimeout(renderGrid, 200);
 });
 categoryFilter.addEventListener('change', render);
 

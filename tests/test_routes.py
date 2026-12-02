@@ -14,6 +14,12 @@ class FakeResponse:
     headers = {'Content-Type': 'text/html; charset=utf-8'}
     encoding = 'utf-8'
 
+    def iter_content(self, chunk_size=1):
+        yield self.content
+
+    def close(self):
+        pass
+
 
 def test_index_returns_200(client):
     response = client.get('/')

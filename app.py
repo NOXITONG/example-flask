@@ -41,7 +41,9 @@ def _gzip_response(response):
     if len(body) < MIN_COMPRESS_BYTES:
         return response
 
-    response.set_data(gzip.compress(body))
+    # Level 6 instead of the default 9: roughly 2-3x faster for the multi-MB
+    # proxied pages, at the cost of ~1-2% larger output.
+    response.set_data(gzip.compress(body, 6))
     response.headers['Content-Encoding'] = 'gzip'
     response.vary.add('Accept-Encoding')
     return response

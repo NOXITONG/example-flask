@@ -2,7 +2,7 @@ import re
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 import requests
-from flask import Blueprint, Response, current_app, request
+from flask import Blueprint, Response, current_app, request, stream_with_context
 from lxml import html as lxml_html
 
 from config import REQUEST_TIMEOUT, headers
@@ -20,9 +20,10 @@ _adapter = requests.adapters.HTTPAdapter(
 _session.mount('http://', _adapter)
 _session.mount('https://', _adapter)
 
-CSS_URL_RE = re.compile(r'url\(\s*(["\']?)(.*?)\1\s*\)', re.IGNORECASE | re.DOTALL)
-CSS_IMPORT_RE = re.compile(
-    r'@import\s+(?:url\()?["\'](.*?)["\']\)?', re.IGNORECASE)
+CSS_RULE_RE = re.compile(
+    r'@import\s+(?:url\()?["\'](?P<import_url>.*?)["\']\)?'
+    r'|url\(\s*(?P<quote>["\']?)(?P<url_url>.*?)(?P=quote)\s*\)',
+    re.IGNORECASE | re.DOTALL)
 DOCTYPE_RE = re.compile(rb'<\s*!doctype\b', re.IGNORECASE)
 NO_CACHE_RE = re.compile(r'\b(?:no-cache|no-store)\b', re.IGNORECASE)
 HTML_TYPES = ('text/html', 'application/xhtml+xml')
@@ -70,47 +71,42 @@ def _token_map(urls):
     return dict(zip(urls, create_tokens(urls)))
 
 
-def _css_absolute(match, base_url, scheme):
-    value = match.group(2).strip()
-    return _absolute_url(value, base_url, scheme) if value else None
+def _css_match_url(match):
+    """Return the raw URL value of a combined CSS rule match, if any."""
+    import_url = match.group('import_url')
+    if import_url is not None:
+        return import_url
+    return match.group('url_url')
 
 
-def _collect_css_url(match, base_url, scheme, collected):
-    """First pass: collect URLs without changing the CSS text."""
-    absolute = _css_absolute(match, base_url, scheme)
-    if absolute is not None:
-        collected.append(absolute)
+def _collect_css_match(match, base_url, scheme, collected):
+    """First pass: collect URLs without changing the CSS text.
+
+    One alternation regex covers both url(...) and @import, so a stylesheet
+    is scanned once instead of four times.
+    """
+    value = _css_match_url(match)
+    if value:
+        absolute = _absolute_url(value.strip(), base_url, scheme)
+        if absolute is not None:
+            collected.append(absolute)
     return match.group(0)
 
 
-def _collect_css_import(match, base_url, scheme, collected):
-    """Collect @import target URLs."""
-    value = match.group(1).strip()
-    absolute = _absolute_url(value, base_url, scheme) if value else None
-    if absolute is not None:
-        collected.append(absolute)
-    return match.group(0)
-
-
-def _rewrite_css_url(match, base_url, scheme, token_map):
-    """Second pass: replace url(...) values using the pre-built token map."""
+def _rewrite_css_match(match, base_url, scheme, token_map):
+    """Second pass: replace url(...) and @import values via the token map."""
     raw = match.group(0)
-    absolute = _css_absolute(match, base_url, scheme)
+    value = _css_match_url(match)
+    if not value:
+        return raw
+    absolute = _absolute_url(value.strip(), base_url, scheme)
     if absolute is None:
         return raw
-    quote_char = match.group(1)
+    if match.group('import_url') is not None:
+        quote_char = '"' if '"' in raw[:20] else "'"
+        return f'@import {quote_char}/url?t={token_map[absolute]}{quote_char}'
+    quote_char = match.group('quote') or ''
     return f'url({quote_char}/url?t={token_map[absolute]}{quote_char})'
-
-
-def _rewrite_css_import(match, base_url, scheme, token_map):
-    """Replace @import "..." with a proxied URL."""
-    raw = match.group(0)
-    value = match.group(1).strip()
-    absolute = _absolute_url(value, base_url, scheme) if value else None
-    if absolute is None:
-        return raw
-    quote_char = '"' if '"' in raw[:20] else "'"
-    return f'@import {quote_char}/url?t={token_map[absolute]}{quote_char}'
 
 
 def _srcset_candidates(value):
@@ -178,6 +174,62 @@ def _rewrite_html_urls(link_targets, srcset_targets, token_map):
         element.set('srcset', ', '.join(candidates))
 
 
+def _read_capped(res, max_bytes):
+    """Buffer at most *max_bytes* of a streamed response.
+
+    Returns the bytes, or None when the upstream body exceeds the cap so
+    the caller can reject before anything is sent to the client.  Oversized
+    or fully-read responses are closed so the pooled connection is reused.
+    """
+    chunks = []
+    total = 0
+    for chunk in res.iter_content(65536):
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            res.close()
+            return None
+        chunks.append(chunk)
+    res.close()
+    return b''.join(chunks)
+
+
+def _declared_length(res, cap):
+    """Classify a binary response's declared Content-Length.
+
+    Returns True when a declared length fits the cap (streamable as-is),
+    False when a declared length exceeds it (must reject before reading),
+    and None when no usable Content-Length exists (must buffer while capping).
+    """
+    raw = res.headers.get('Content-Length')
+    if not raw or not raw.isdigit():
+        return None
+    return int(raw) <= cap
+
+
+def _stream_binary(res, content_type, cache_control):
+    """Pass the upstream body through to the client as it arrives.
+
+    Only used when the upstream declared a Content-Length within the cap,
+    so the response is never truncated by a size limit.  The gzip hook skips
+    streamed responses, which is fine for binary payloads.
+    """
+
+    def generate():
+        try:
+            for chunk in res.iter_content(65536):
+                if chunk:
+                    yield chunk
+        finally:
+            res.close()
+
+    return Response(stream_with_context(generate()),
+                    content_type=content_type,
+                    headers={"Cache-Control": cache_control,
+                             "X-Content-Type-Options": "nosniff"})
+
+
 def fetch_and_rewrite(target_url, token=None):
     """Fetch *target_url* and return it with the proxy's rewriting policy.
 
@@ -193,7 +245,7 @@ def fetch_and_rewrite(target_url, token=None):
 
     try:
         res = _session.get(url=target_url, headers=headers,
-                           timeout=REQUEST_TIMEOUT)
+                           timeout=REQUEST_TIMEOUT, stream=True)
     except requests.exceptions.Timeout:
         return render_error('目标站点响应超时，请稍后重试', 504)
     except requests.exceptions.RequestException:
@@ -209,28 +261,24 @@ def fetch_and_rewrite(target_url, token=None):
     # CSS is the one exception where embedded url(...) references need rewriting.
     if normalized_type not in HTML_TYPES:
         if normalized_type == 'text/css':
+            body = _read_capped(res, MAX_BINARY_BYTES)
+            if body is None:
+                return render_error('目标资源过大，无法代理', 502)
             try:
-                if len(res.content) > MAX_BINARY_BYTES:
-                    return render_error('目标资源过大，无法代理', 502)
-                css_text = res.content.decode(res.encoding or "utf-8", errors="replace")
+                css_text = body.decode(res.encoding or "utf-8",
+                                       errors="replace")
                 base_url = res.url
                 scheme = urlsplit(base_url).scheme
                 collected = []
-                CSS_URL_RE.sub(
-                    lambda m: _collect_css_url(m, base_url, scheme, collected),
-                    css_text,
-                )
-                CSS_IMPORT_RE.sub(
-                    lambda m: _collect_css_import(m, base_url, scheme, collected),
+                CSS_RULE_RE.sub(
+                    lambda m: _collect_css_match(m, base_url, scheme,
+                                                 collected),
                     css_text,
                 )
                 token_map = _token_map(collected)
-                css_text = CSS_URL_RE.sub(
-                    lambda m: _rewrite_css_url(m, base_url, scheme, token_map),
-                    css_text,
-                )
-                css_text = CSS_IMPORT_RE.sub(
-                    lambda m: _rewrite_css_import(m, base_url, scheme, token_map),
+                css_text = CSS_RULE_RE.sub(
+                    lambda m: _rewrite_css_match(m, base_url, scheme,
+                                                  token_map),
                     css_text,
                 )
             except Exception:
@@ -240,16 +288,24 @@ def fetch_and_rewrite(target_url, token=None):
             return Response(css_text, mimetype="text/css",
                             headers={"Cache-Control": cache_control,
                                      "X-Content-Type-Options": "nosniff"})
-        if len(res.content) > MAX_BINARY_BYTES:
+        declared = _declared_length(res, MAX_BINARY_BYTES)
+        if declared is True:
+            return _stream_binary(res, content_type, cache_control)
+        if declared is False:
+            res.close()
             return render_error('目标资源过大，无法代理', 502)
-        return Response(res.content, content_type=content_type,
+        body = _read_capped(res, MAX_BINARY_BYTES)
+        if body is None:
+            return render_error('目标资源过大，无法代理', 502)
+        return Response(body, content_type=content_type,
                         headers={"Cache-Control": cache_control,
                                  "X-Content-Type-Options": "nosniff"})
 
+    body = _read_capped(res, MAX_HTML_BYTES)
+    if body is None:
+        return render_error('目标页面过大，无法代理', 502)
     try:
-        if len(res.content) > MAX_HTML_BYTES:
-            return render_error('目标页面过大，无法代理', 502)
-        doc, doctype = _parse_html(res.content)
+        doc, doctype = _parse_html(body)
         scheme = urlsplit(res.url).scheme
 
         # One lock, one possible store write for the whole page.

@@ -36,6 +36,12 @@ class FakeResponse:
             self.headers.update(headers)
         self.encoding = encoding
 
+    def iter_content(self, chunk_size=1):
+        yield self.content
+
+    def close(self):
+        pass
+
 
 @pytest.fixture
 def get_calls(monkeypatch):
@@ -72,6 +78,7 @@ def test_proxy_rewrites_links(client, get_calls):
     assert len(get_calls) == 1
     assert get_calls[0]['url'] == TARGET
     assert get_calls[0]['timeout'] == REQUEST_TIMEOUT
+    assert get_calls[0]['stream'] is True
 
     body = response.get_data(as_text=True)
     assert '<base' not in body
@@ -147,6 +154,28 @@ def test_proxy_binary_response_preserves_bytes_and_content_type(client, monkeypa
     assert response.content_type == 'image/png'
     assert response.headers['Cache-Control'] == 'public, max-age=3600'
     assert response.get_data() == png
+
+
+def test_proxy_binary_streams_when_content_length_is_declared(client, monkeypatch):
+    png = b'\x89PNG\r\n\x1a\n\x00\xff'
+    _fake_get(monkeypatch, FakeResponse(
+        png, IMAGE_URL, content_type="image/png",
+        headers={'Content-Length': str(len(png))}))
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+    assert response.is_streamed
+    assert response.content_type == 'image/png'
+    assert response.get_data() == png
+
+
+def test_proxy_rejects_binary_with_oversized_declared_length(client, monkeypatch):
+    _fake_get(monkeypatch, FakeResponse(
+        b'\x89PNG', IMAGE_URL, content_type="image/png",
+        headers={'Content-Length': str(proxy_module.MAX_BINARY_BYTES + 1)}))
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 502
 
 
 def test_proxy_html_rewrites_srcset_and_preserves_descriptors(client, monkeypatch):

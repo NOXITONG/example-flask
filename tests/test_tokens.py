@@ -22,6 +22,7 @@ def store(monkeypatch, tmp_path):
     monkeypatch.setattr(tokens, 'TOKEN_STORE', path)
     monkeypatch.setattr(tokens, '_tokens', {})
     monkeypatch.setattr(tokens, '_reverse', {})
+    monkeypatch.setattr(tokens, '_store_sig', None)
     return path
 
 
@@ -72,6 +73,7 @@ def test_resolve_reloads_after_fresh_in_memory_state(store):
     token = tokens.create_token(ASCII_URL)
     # Simulate a second worker process with an empty in-memory cache.
     tokens._tokens = {}
+    tokens._store_sig = None
     assert tokens.resolve_token(token) == ASCII_URL
 
 
@@ -133,6 +135,7 @@ def test_create_tokens_rebuilds_reverse_index_on_reload(store):
     # Simulate a fresh worker that has not loaded the store yet.
     tokens._tokens = {}
     tokens._reverse = {}
+    tokens._store_sig = None
     assert tokens.create_token(ASCII_URL) == token
 
 
