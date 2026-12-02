@@ -39,8 +39,6 @@ def index():
 
 @main_bp.route('/', methods=['POST'])
 def index_gate():
-    if not INDEX_PASSWORD:
-        return redirect('/')
     now = time.time()
     with _gate_lock:
         _gate_times[:] = [t for t in _gate_times if now - t < _GATE_RATE_WINDOW]

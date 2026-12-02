@@ -10,7 +10,7 @@
 
 | 路由 | 方法 | 作用 |
 | --- | --- | --- |
-| `/` | GET / POST | 导航页「NOX工具箱」：卡片式网页管理（增删改查、搜索、分类筛选、拖拽排序、深色模式），点击卡片跳转代理地址；「清空令牌」按钮一键清空服务端令牌存储。配置了 `NOX_INDEX_PASSWORD` 时，GET 先要求输入访问密码（POST 校验，通过后签名 Cookie 记住解锁状态） |
+| `/` | GET / POST | 导航页「NOX工具箱」：卡片式网页管理（增删改查、搜索、分类筛选、拖拽排序、深色模式），点击卡片跳转代理地址；「清空令牌」按钮一键清空服务端令牌存储。GET 先要求输入访问密码（默认 `neiSTvamBm`，可用 `NOX_INDEX_PASSWORD` 覆盖；POST 校验，通过后签名 Cookie 记住解锁状态） |
 | `/api/token` | POST | 令牌接口。请求体 `{"url": "..."}`，返回 `{"token": "..."}`，供导航页生成跳转链接 |
 | `/api/tokens/clear` | POST | 清空全部令牌（导航页按钮触发），返回 `{"cleared": <条数>}` |
 | `/api/favicon` | GET | 站点图标接口。传入明文 `url`，抓取站点图标并返回图片（一天缓存），失败回退 SVG 字母图标 |
@@ -159,7 +159,7 @@ NOX_TOKEN_STORE=/var/lib/nox/tokens.json waitress-serve --listen=*:8080 --thread
 
 ### 导航页访问密码
 
-设置 `NOX_INDEX_PASSWORD` 后，导航页（`/`）第一次打开要求输入该密码，校验通过才显示工具箱；解锁状态记在签名 Cookie（Flask session）里，默认约 31 天内不再重复要求。未设置该变量时导航页保持开放（默认行为）。
+导航页（`/`）始终要求访问密码：第一次打开需输入密码，校验通过才显示工具箱；解锁状态记在签名 Cookie（Flask session）里，默认约 31 天内不再重复要求。默认密码为内置值 `neiSTvamBm`，可用环境变量 `NOX_INDEX_PASSWORD` 覆盖为自定义密码：
 
 ```bash
 NOX_INDEX_PASSWORD=your-fixed-password waitress-serve --listen=*:8080 --threads=16 app:app
@@ -183,6 +183,6 @@ python -m pytest -q
 ## 安全提示
 
 - `/cmd` 接口会执行传入的任意系统命令，且没有身份校验。请勿将该服务暴露到公网，以免服务器被任意控制。默认关闭，需 `NOX_CMD_KEY` 环境变量显式开启
-- 导航页访问密码门禁通过 `NOX_INDEX_PASSWORD` 开启（见上文）；请用强随机值，不要把密码写进代码或提交到仓库
+- 导航页访问密码门禁默认开启（默认密码 `neiSTvamBm`，见上文）；请用 `NOX_INDEX_PASSWORD` 设置强随机值，不要把密码写进代码或提交到仓库
 - `tokens.json` 以明文保存 URL 与命令，请限制其文件权限
 - 旧的 AES 加密链接已不再被支持，需重新添加

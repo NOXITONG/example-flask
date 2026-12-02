@@ -22,12 +22,14 @@ class FakeResponse:
 
 
 def test_index_returns_200(client):
+    _unlock(client)
     response = client.get('/')
     assert response.status_code == 200
     assert 'NOX工具箱' in response.get_data(as_text=True)
 
 
 def test_index_has_no_cache_header(client):
+    _unlock(client)
     response = client.get('/')
     assert response.status_code == 200
     assert response.headers.get('Cache-Control') == 'no-cache'
@@ -41,6 +43,7 @@ def test_index_has_security_headers(client):
 
 
 def test_index_shows_version_and_start_time(client):
+    _unlock(client)
     response = client.get('/')
     body = response.get_data(as_text=True)
     assert response.status_code == 200
@@ -55,6 +58,7 @@ def test_index_start_time_is_utc_plus_8(app, client):
         tzinfo=timezone(timedelta(hours=8)))
     expected = datetime.now(timezone(timedelta(hours=8)))
     assert abs((expected - parsed).total_seconds()) <= 10
+    _unlock(client)
     assert start_time in client.get('/').get_data(as_text=True)
 
 
@@ -227,6 +231,13 @@ def _set_password(monkeypatch, value):
     monkeypatch.setattr(main_module, 'INDEX_PASSWORD', value)
 
 
+def _unlock(client):
+    """Unlock the navigation-page gate with the built-in default password."""
+    import routes.main as main_module
+    main_module._gate_times.clear()  # earlier gate tests share this bucket
+    client.post('/', data={'password': 'neiSTvamBm'})
+
+
 def test_index_gate_hides_toolbox_until_password(client, monkeypatch):
     _set_password(monkeypatch, 's3cret-pass')
     response = client.get('/')
@@ -263,8 +274,14 @@ def test_index_gate_rate_limited(client, monkeypatch):
     assert response.status_code == 429
 
 
-def test_index_gate_disabled_without_password(client):
-    # Default (empty NOX_INDEX_PASSWORD): the toolbox opens directly.
+def test_index_gate_default_password(client):
+    # Unset NOX_INDEX_PASSWORD: the built-in default password gates the page.
+    import routes.main as main_module
+    main_module._gate_times.clear()  # earlier gate tests share this bucket
     response = client.get('/')
     assert response.status_code == 200
-    assert '添加网页框' in response.get_data(as_text=True)
+    assert '访问密码' in response.get_data(as_text=True)
+    assert '添加网页框' not in response.get_data(as_text=True)
+    response = client.post('/', data={'password': 'neiSTvamBm'})
+    assert response.status_code in (301, 302, 303, 308)
+    assert '添加网页框' in client.get('/').get_data(as_text=True)

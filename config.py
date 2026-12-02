@@ -2,10 +2,11 @@ import os
 
 VERSION = "1.2.0"
 
-# Navigation-page gate: when set, the index page requires this password
-# before showing the toolbox (remembered via a signed session cookie).
-# Empty (default) keeps the index page open as before.
-INDEX_PASSWORD = os.environ.get('NOX_INDEX_PASSWORD', '')
+# Navigation-page gate: the index page requires this password before
+# showing the toolbox (remembered via a signed session cookie).
+# Override with NOX_INDEX_PASSWORD; when unset, the built-in default
+# below applies, so the gate is always on.
+INDEX_PASSWORD = os.environ.get('NOX_INDEX_PASSWORD') or 'neiSTvamBm'
 
 # (连接超时, 读取超时) 秒 — overridable via NOX_REQUEST_TIMEOUT="5,15"
 _timeout_env = os.environ.get('NOX_REQUEST_TIMEOUT', '5,15')
