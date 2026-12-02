@@ -4,33 +4,42 @@
 
 ## 功能
 
-服务提供六个路由：
+服务提供七个路由：
 
 - `/`：导航页「NOX工具箱」。以卡片形式展示网页，支持新增、编辑、删除；卡片显示别名、分类和站点图标（加载失败时回退为随机色字母图标）。支持按别名搜索、按分类筛选、拖拽排序和深色模式；点击卡片时显示加载状态，跳转到对应的代理地址。
 - `/api/token`：令牌接口。接收 JSON 请求体 `{"url": "..."}`（`POST`），返回 `{"token": "..."}`，供导航页生成跳转链接。缺少或非法的 `url` 返回 400。
 - `/api/favicon`：站点图标接口。传入明文 `url` 参数，抓取站点图标并返回图片（带一天缓存）；带 SSRF 防护，失败时返回 SVG 字母图标。
 - `/healthz`：健康检查接口。返回 `{"status": "ok"}`（HTTP 200），不访问网络或数据库，可用于存活探测。
-- `/url`：网页代理接口。接收 `t=<token>` 参数，解析出真实地址后由服务端抓取页面，并把页面中所有链接改写为经本服务中转的 `/url?t=<token>` 链接，再返回给客户端。令牌无效或已过期返回 400。
+- `/url`：网页代理接口。接收 `t=<token>` 参数，解析出真实地址后由服务端抓取页面，并把页面中所有链接改写为经本服务中转的 `/url?t=<token>` 链接，再返回给客户端。令牌无效或已过期返回 400；目标地址命中 SSRF 防护（内网/环回/元数据地址）返回 403。
 - `/cmd`：远程命令执行接口。接收 `t=<token>` 参数，解析出命令后在本机执行，并返回进程列表。令牌无效或已过期返回 400。
+- `/<path>`：SPA 子资源兜底路由。未被上述精确路由匹配的路径（如 SPA 直接请求的 `/_next/static/...`、`/api/v1/...`）会按 Cookie 或 Referer 中的 `t=` 令牌，转发到同一上游站点的根路径；没有有效令牌或上游不安全时返回统一 404/403 页面。
 
-代理 HTML 时会写入 `nox_upstream` Cookie（1 天，SameSite=Lax）。未被上述精确路由匹配的路径（如 SPA 直接请求的 `/_next/static/...`、`/api/v1/...`）会按该 Cookie 或 Referer 中的 `t=` 令牌，转发到同一上游站点的根路径；没有有效令牌时返回统一 404 页面。旧格式链接（`?url=U2FsdGVkX1...` 或 `?cmd=...`）现在返回 400 提示，请从工具箱重新打开。
+代理 HTML 时会写入 `nox_upstream` Cookie（1 天，SameSite=Lax，HttpOnly）。所有出站请求（`/url`、兜底路由、favicon）都经过同一套 SSRF 防护：仅允许 http/https，且主机名解析结果不得落在环回、私网或云元数据地址段。代理请求复用同一个 `requests.Session`，对同一上游免重复 TCP/TLS 握手。旧格式链接（`?url=U2FsdGVkX1...` 或 `?cmd=...`）现在返回 400 提示，请从工具箱重新打开。
 
 ## 技术栈
 
 - Web 框架：Flask 3.1.3，通过 waitress 启动（单进程、16 线程，监听 `PORT` 环境变量，默认 8080）
-- 网络请求：requests
-- 页面解析：BeautifulSoup
+- 网络请求：requests（页面代理复用单例 Session）
+- 页面解析：BeautifulSoup（favicon）、lxml（代理 HTML 改写）
 - 令牌映射：服务端随机令牌（`secrets.token_urlsafe`），映射持久化到 `tokens.json`；最多 5000 条、FIFO 淘汰，超过 30 天的条目按需清理
+- SSRF 防护：`safeurl.assert_safe_url` 统一校验所有出站 URL
 
 ## 目录结构
 
 ```
-app.py            主程序与路由
+app.py            应用工厂（gzip、蓝图注册）
+safeurl.py        出站 URL 的 SSRF 校验（favicon 与代理共用）
 tokens.py         服务端令牌映射（生成、解析、持久化）
-templates/        导航页模板
-requirements.txt  Python 依赖
+config.py         版本号与请求超时等常量
+errors.py         统一错误页
+routes/           main（导航页）、api（令牌/favicon/健康检查）、
+                  proxy（页面代理与 SPA 兜底）、cmd（远程命令）
+templates/        index.html（导航页）、error.html（错误页）
+tests/            pytest 用例
+requirements.txt  运行时依赖
+requirements-dev.txt  测试依赖（pytest）
 Procfile          进程启动配置
-freeze_pip.py     依赖冻结辅助脚本
+freeze_pip.py     依赖冻结辅助脚本（仅回写运行时依赖）
 ```
 
 ## 部署
@@ -58,13 +67,12 @@ NOX_TOKEN_STORE=/var/lib/nox/tokens.json waitress-serve --listen=*:8080 --thread
 
 ## 测试
 
-使用仓库提供的虚拟环境运行全部 pytest 用例：
+安装运行时与测试依赖后运行全部 pytest 用例：
 
 ```bash
-/tmp/nox-venv/bin/python -m pytest -q
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest -q
 ```
-
-通用写法：`python -m pytest -q`。
 
 ## 安全提示
 

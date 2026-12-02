@@ -7,9 +7,14 @@ from lxml import html as lxml_html
 
 from config import REQUEST_TIMEOUT, headers
 from errors import render_error
+import safeurl
 from tokens import create_tokens, resolve_token
 
 proxy_bp = Blueprint('proxy', __name__)
+
+# One session shared by all threads: reuses TCP/TLS connections to the same
+# upstream instead of paying a fresh handshake for every proxied page.
+_session = requests.Session()
 
 CSS_URL_RE = re.compile(r'url\(\s*(["\']?)(.*?)\1\s*\)', re.IGNORECASE | re.DOTALL)
 DOCTYPE_RE = re.compile(rb'<\s*!doctype\b', re.IGNORECASE)
@@ -152,7 +157,14 @@ def fetch_and_rewrite(target_url, token=None):
     responses are handled identically on both paths.
     """
     try:
-        res = requests.get(url=target_url, headers=headers,
+        safeurl.assert_safe_url(target_url)
+    except ValueError as exc:
+        current_app.logger.warning('blocked unsafe proxy target %s: %s',
+                                  target_url, exc)
+        return render_error('目标地址不允许访问', 403)
+
+    try:
+        res = _session.get(url=target_url, headers=headers,
                            timeout=REQUEST_TIMEOUT)
     except requests.exceptions.Timeout:
         return render_error('目标站点响应超时，请稍后重试', 504)
@@ -221,7 +233,7 @@ def fetch_and_rewrite(target_url, token=None):
         # Give JS-initiated subresources a way to identify the current
         # upstream without depending on the Referer header alone.
         response.set_cookie(NOX_COOKIE, token, max_age=NOX_COOKIE_MAX_AGE,
-                            path='/', samesite='Lax')
+                            path='/', samesite='Lax', httponly=True)
     return response
 
 

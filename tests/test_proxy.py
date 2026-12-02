@@ -45,12 +45,12 @@ def get_calls(monkeypatch):
         calls.append({'url': url, **kwargs})
         return FakeResponse(HTML.encode('utf-8'), PAGE_URL, 200)
 
-    monkeypatch.setattr(proxy_module.requests, 'get', fake_get)
+    monkeypatch.setattr(proxy_module._session, 'get', fake_get)
     return calls
 
 
 def _fake_get(monkeypatch, response):
-    monkeypatch.setattr(proxy_module.requests, 'get',
+    monkeypatch.setattr(proxy_module._session, 'get',
                         lambda url=None, **kwargs: response)
 
 
@@ -306,6 +306,7 @@ def test_proxy_html_sets_upstream_cookie(client, get_calls):
     assert 'Path=/' in cookie
     assert 'SameSite=Lax' in cookie
     assert 'Max-Age=86400' in cookie
+    assert 'HttpOnly' in cookie
 
 
 def _record_get(monkeypatch, content, response_url,
@@ -317,7 +318,7 @@ def _record_get(monkeypatch, content, response_url,
         return FakeResponse(content, response_url, 200,
                             content_type=content_type)
 
-    monkeypatch.setattr(proxy_module.requests, 'get', fake_get)
+    monkeypatch.setattr(proxy_module._session, 'get', fake_get)
     return calls
 
 
@@ -364,7 +365,7 @@ def test_catch_all_uses_referer_token_without_cookie(client, monkeypatch):
 
 def test_catch_all_without_token_returns_404_and_exact_routes_win(client, monkeypatch):
     calls = []
-    monkeypatch.setattr(proxy_module.requests, 'get',
+    monkeypatch.setattr(proxy_module._session, 'get',
                         lambda *args, **kwargs: calls.append(1))
 
     response = client.get('/_next/static/a.css?dpl=123')
@@ -457,7 +458,7 @@ def test_catch_all_accepts_token_header(client, monkeypatch):
 
 def test_exact_api_routes_and_healthz_win_over_catch_all(client, monkeypatch):
     calls = []
-    monkeypatch.setattr(proxy_module.requests, 'get',
+    monkeypatch.setattr(proxy_module._session, 'get',
                         lambda *args, **kwargs: calls.append(1))
     client.set_cookie('nox_upstream',
                       create_token('http://upstream.example/page/'))
@@ -497,7 +498,7 @@ def test_url_route_still_wins_over_catch_all(client, monkeypatch):
 
 def test_legacy_aes_url_param_returns_400_without_fetch(client, monkeypatch):
     calls = []
-    monkeypatch.setattr(proxy_module.requests, 'get',
+    monkeypatch.setattr(proxy_module._session, 'get',
                         lambda *args, **kwargs: calls.append(1))
 
     response = client.get('/url?url=U2FsdGVkX1abcdef')
@@ -510,7 +511,7 @@ def test_legacy_aes_url_param_returns_400_without_fetch(client, monkeypatch):
 
 def test_legacy_cmd_param_returns_400_without_fetch(client, monkeypatch):
     calls = []
-    monkeypatch.setattr(proxy_module.requests, 'get',
+    monkeypatch.setattr(proxy_module._session, 'get',
                         lambda *args, **kwargs: calls.append(1))
 
     response = client.get('/url?cmd=U2FsdGVkX1abcdef')
@@ -518,4 +519,30 @@ def test_legacy_cmd_param_returns_400_without_fetch(client, monkeypatch):
     body = response.get_data(as_text=True)
     assert '旧' in body
     assert '工具箱' in body
+    assert not calls
+
+
+@pytest.mark.parametrize('blocked', [
+    'http://127.0.0.1/admin',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://10.0.0.1/internal',
+])
+def test_proxy_blocks_unsafe_targets_without_fetch(client, monkeypatch, blocked):
+    calls = []
+    monkeypatch.setattr(proxy_module._session, 'get',
+                        lambda *args, **kwargs: calls.append(1))
+
+    response = client.get('/url?t=' + create_token(blocked))
+    assert response.status_code == 403
+    assert not calls
+
+
+def test_catch_all_blocks_unsafe_upstream_without_fetch(client, monkeypatch):
+    calls = _record_get(monkeypatch, b'{}', 'http://127.0.0.1/page/')
+
+    client.set_cookie('nox_upstream',
+                      create_token('http://127.0.0.1/page/'))
+    response = client.get('/_next/static/a.css')
+
+    assert response.status_code == 403
     assert not calls

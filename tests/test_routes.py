@@ -68,7 +68,7 @@ def test_api_token_invalid_body_returns_400(client, payload):
 
 def test_url_with_valid_token_returns_200(client, monkeypatch):
     import routes.proxy as proxy_module
-    monkeypatch.setattr(proxy_module.requests, 'get',
+    monkeypatch.setattr(proxy_module._session, 'get',
                         lambda *args, **kwargs: FakeResponse())
     token = create_token('http://example.com/')
     response = client.get('/url?t=' + token)
