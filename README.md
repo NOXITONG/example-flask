@@ -128,7 +128,7 @@ errors.py         统一错误页（400/403/404/500/502/504）
 routes/           main（导航页）、api（令牌/favicon/健康检查）、
                   proxy（页面代理与 SPA 兜底）、cmd（远程命令）
 templates/        index.html（导航页）、error.html（错误页）
-tests/            pytest 用例（107 个）
+tests/            pytest 用例（108 个）
 requirements.txt  运行时依赖
 requirements-dev.txt  测试依赖（pytest、beautifulsoup4）
 Procfile          进程启动配置
@@ -169,10 +169,12 @@ NOX_INDEX_PASSWORD=your-fixed-password waitress-serve --listen=*:8080 --threads=
 要点：
 
 - 密码比较使用 `secrets.compare_digest`（常数时间，防时序侧信道）；错误返回 401，密码接口限速 10 次/分钟
-- 签名密钥默认每次启动随机生成（重启后签名失效，前端会静默重提交缓存的密码）；多进程/多容器或希望跨重启保持解锁时，设置 `NOX_SECRET_KEY` 环境变量
+- 签名密钥默认每次启动随机生成，重启后旧解锁 Cookie 失效（前端会自动补交缓存密码，见下文）；多进程/多容器或希望 Cookie 本身跨重启保持有效时，设置 `NOX_SECRET_KEY` 环境变量
 - 仅保护导航页本身；`/api/*`、`/url` 等接口不受门禁约束
 
-前端只把**校验成功**的密码存入 localStorage 的 `nox-toolbox-gate-password`。服务端重新部署后签名 session 失效、gate 页面重现时，干净（无错误提示）的 gate 页面会静默重提交缓存密码并重新解锁，用户无需重新输入；若缓存密码已失效，自动提交收到 401 会清除缓存并提示重新输入。出现错误提示的变体页面（密码错误、尝试过于频繁）不会自动提交，避免循环或耗尽限流。**安全权衡**：localStorage 为明文存储，同源 XSS 可读取其中的密码；若介意，请设置 `NOX_SECRET_KEY` 让签名 session 跨重启保持——此时不会看到 gate 页面，前端缓存机制也不会触发。
+前端只把**校验成功**的密码缓存在浏览器 `localStorage`（键 `nox-index-password`）。服务重新部署导致签名 Cookie 失效时，门禁页加载后会在没有错误提示、且未处于冷却期的情况下自动提交缓存的密码完成解锁，无需再手动输入一次。返回 401（密码错误或已更改）会清除缓存并清空密码框，等待用户重新输入；返回 429（限流）会保留缓存，并在 `sessionStorage` 中记录 60 秒冷却，避免刷新页面陷入无限重试。
+
+安全提示：密码以明文保存在浏览器本地存储中，同源下的 XSS 可以读取。请为导航页设置专用强密码，不要复用其它重要账号的凭据。如果不希望在浏览器保存密码，可以设置固定的 `NOX_SECRET_KEY` 环境变量，让签名 Cookie 跨部署保持有效——这是不在浏览器留存密码的替代方案。
 
 ## 测试
 
