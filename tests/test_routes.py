@@ -21,6 +21,19 @@ def test_index_returns_200(client):
     assert 'NOX工具箱' in response.get_data(as_text=True)
 
 
+def test_index_has_no_cache_header(client):
+    response = client.get('/')
+    assert response.status_code == 200
+    assert response.headers.get('Cache-Control') == 'no-cache'
+
+
+def test_index_has_security_headers(client):
+    response = client.get('/')
+    assert response.status_code == 200
+    assert response.headers.get('X-Frame-Options') == 'DENY'
+    assert 'Strict-Transport-Security' in response.headers
+
+
 def test_index_shows_version_and_start_time(client):
     response = client.get('/')
     body = response.get_data(as_text=True)

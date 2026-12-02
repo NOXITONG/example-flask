@@ -15,13 +15,20 @@ proxy_bp = Blueprint('proxy', __name__)
 # One session shared by all threads: reuses TCP/TLS connections to the same
 # upstream instead of paying a fresh handshake for every proxied page.
 _session = requests.Session()
+_adapter = requests.adapters.HTTPAdapter(
+    pool_connections=20, pool_maxsize=20)
+_session.mount('http://', _adapter)
+_session.mount('https://', _adapter)
 
 CSS_URL_RE = re.compile(r'url\(\s*(["\']?)(.*?)\1\s*\)', re.IGNORECASE | re.DOTALL)
+CSS_IMPORT_RE = re.compile(
+    r'@import\s+(?:url\()?["\'](.*?)["\']\)?', re.IGNORECASE)
 DOCTYPE_RE = re.compile(rb'<\s*!doctype\b', re.IGNORECASE)
 NO_CACHE_RE = re.compile(r'\b(?:no-cache|no-store)\b', re.IGNORECASE)
 HTML_TYPES = ('text/html', 'application/xhtml+xml')
 LINK_ATTRS = ('href', 'src', 'action')
 MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB cap on proxied HTML pages
+MAX_BINARY_BYTES = 10 * 1024 * 1024  # 10 MB cap on non-HTML responses
 
 NOX_COOKIE = 'nox_upstream'
 NOX_COOKIE_MAX_AGE = 86400
@@ -76,6 +83,15 @@ def _collect_css_url(match, base_url, scheme, collected):
     return match.group(0)
 
 
+def _collect_css_import(match, base_url, scheme, collected):
+    """Collect @import target URLs."""
+    value = match.group(1).strip()
+    absolute = _absolute_url(value, base_url, scheme) if value else None
+    if absolute is not None:
+        collected.append(absolute)
+    return match.group(0)
+
+
 def _rewrite_css_url(match, base_url, scheme, token_map):
     """Second pass: replace url(...) values using the pre-built token map."""
     raw = match.group(0)
@@ -84,6 +100,17 @@ def _rewrite_css_url(match, base_url, scheme, token_map):
         return raw
     quote_char = match.group(1)
     return f'url({quote_char}/url?t={token_map[absolute]}{quote_char})'
+
+
+def _rewrite_css_import(match, base_url, scheme, token_map):
+    """Replace @import "..." with a proxied URL."""
+    raw = match.group(0)
+    value = match.group(1).strip()
+    absolute = _absolute_url(value, base_url, scheme) if value else None
+    if absolute is None:
+        return raw
+    quote_char = '"' if '"' in raw[:20] else "'"
+    return f'@import {quote_char}/url?t={token_map[absolute]}{quote_char}'
 
 
 def _srcset_candidates(value):
@@ -183,6 +210,8 @@ def fetch_and_rewrite(target_url, token=None):
     if normalized_type not in HTML_TYPES:
         if normalized_type == 'text/css':
             try:
+                if len(res.content) > MAX_BINARY_BYTES:
+                    return render_error('目标资源过大，无法代理', 502)
                 css_text = res.content.decode(res.encoding or "utf-8", errors="replace")
                 base_url = res.url
                 scheme = urlsplit(base_url).scheme
@@ -191,9 +220,17 @@ def fetch_and_rewrite(target_url, token=None):
                     lambda m: _collect_css_url(m, base_url, scheme, collected),
                     css_text,
                 )
+                CSS_IMPORT_RE.sub(
+                    lambda m: _collect_css_import(m, base_url, scheme, collected),
+                    css_text,
+                )
                 token_map = _token_map(collected)
                 css_text = CSS_URL_RE.sub(
                     lambda m: _rewrite_css_url(m, base_url, scheme, token_map),
+                    css_text,
+                )
+                css_text = CSS_IMPORT_RE.sub(
+                    lambda m: _rewrite_css_import(m, base_url, scheme, token_map),
                     css_text,
                 )
             except Exception:
@@ -203,6 +240,8 @@ def fetch_and_rewrite(target_url, token=None):
             return Response(css_text, mimetype="text/css",
                             headers={"Cache-Control": cache_control,
                                      "X-Content-Type-Options": "nosniff"})
+        if len(res.content) > MAX_BINARY_BYTES:
+            return render_error('目标资源过大，无法代理', 502)
         return Response(res.content, content_type=content_type,
                         headers={"Cache-Control": cache_control,
                                  "X-Content-Type-Options": "nosniff"})

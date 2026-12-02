@@ -55,10 +55,12 @@ TOKEN_STORE = Path(_override) if _override else _default_store_path()
 
 MAX_ENTRIES = 5000
 MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+_CLEANUP_INTERVAL = 60  # seconds between full expiry sweeps
 
 _lock = threading.Lock()
 _tokens = {}  # token -> {"url": str, "created": epoch seconds}
-_reverse = {}  # url -> token, rebuilt from _tokens on every load
+_reverse = {}  # url -> token, maintained incrementally
+_last_cleanup_time = 0.0
 
 
 def _lock_path():
@@ -86,8 +88,31 @@ def _file_lock():
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+def _is_expired(entry, now=None):
+    """Check whether a single token entry has aged out."""
+    if not isinstance(entry, dict):
+        return False
+    created = entry.get('created')
+    if created is None:
+        return False
+    now = time.time() if now is None else now
+    return now - created > MAX_AGE_SECONDS
+
+
+def _remove_reverse_for(token, entry):
+    """Remove the reverse-index entry for *token* if it still points at it."""
+    if not isinstance(entry, dict):
+        return
+    url = entry.get('url')
+    if isinstance(url, str) and _reverse.get(url) == token:
+        _reverse.pop(url, None)
+
+
 def _rebuild_reverse_unlocked():
-    """Rebuild the url -> token index from the forward mapping."""
+    """Rebuild the url -> token index from the forward mapping.
+
+    Only called on initial load; day-to-day updates are incremental.
+    """
     global _reverse
     reverse = {}
     for token, entry in _tokens.items():
@@ -138,27 +163,34 @@ def _save_unlocked():
         raise
 
 
-def _drop_expired_unlocked():
+def _maybe_drop_expired_unlocked():
+    """Periodically sweep expired tokens (at most once per _CLEANUP_INTERVAL).
+
+    Between sweeps, individual expiry is still checked in resolve_token and
+    create_tokens so a stale token is never served even if the sweep hasn't
+    run yet.
+    """
+    global _last_cleanup_time
     now = time.time()
+    if now - _last_cleanup_time < _CLEANUP_INTERVAL:
+        return
+    _last_cleanup_time = now
     expired = [
         token for token, entry in _tokens.items()
-        if isinstance(entry, dict) and entry.get('created') is not None
-        and now - entry['created'] > MAX_AGE_SECONDS
+        if _is_expired(entry, now)
     ]
-    if not expired:
-        return
     for token in expired:
-        _tokens.pop(token, None)
-    _rebuild_reverse_unlocked()
+        entry = _tokens.pop(token, None)
+        _remove_reverse_for(token, entry)
 
 
 def _enforce_cap_unlocked():
     """Drop expired entries first, then evict oldest until within the cap."""
-    _drop_expired_unlocked()
+    _maybe_drop_expired_unlocked()
     while len(_tokens) > MAX_ENTRIES:
         oldest = next(iter(_tokens))
-        _tokens.pop(oldest, None)
-    _rebuild_reverse_unlocked()
+        entry = _tokens.pop(oldest, None)
+        _remove_reverse_for(oldest, entry)
 
 
 def create_tokens(urls) -> list:
@@ -183,8 +215,7 @@ def create_tokens(urls) -> list:
             for url in urls:
                 token = _reverse.get(url)
                 entry = _tokens.get(token) if token is not None else None
-                created = entry.get('created') if isinstance(entry, dict) else None
-                expired = created is not None and now - created > MAX_AGE_SECONDS
+                expired = _is_expired(entry, now) if entry is not None else False
                 if token is None or entry is None or expired:
                     if expired and token is not None:
                         _tokens.pop(token, None)
@@ -212,16 +243,22 @@ def resolve_token(token: str):
     if not token:
         return None
     with _lock:
-        _drop_expired_unlocked()
+        _maybe_drop_expired_unlocked()
         entry = _tokens.get(token)
+        if entry is not None and _is_expired(entry):
+            _tokens.pop(token, None)
+            _remove_reverse_for(token, entry)
+            entry = None
         if entry is None:
             # A different process may have just minted the token.  Take the
             # cross-process lock (thread lock first) so the fresh disk read
             # cannot race a sibling worker's replace.
             with _file_lock():
                 _load_unlocked()
-                _drop_expired_unlocked()
+                _maybe_drop_expired_unlocked()
                 entry = _tokens.get(token)
+                if entry is not None and _is_expired(entry):
+                    entry = None
         if not isinstance(entry, dict):
             return None
         url = entry.get('url')

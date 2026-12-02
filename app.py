@@ -47,6 +47,13 @@ def _gzip_response(response):
     return response
 
 
+def _security_headers(response):
+    response.headers.setdefault('X-Frame-Options', 'DENY')
+    response.headers.setdefault('Strict-Transport-Security',
+                                'max-age=31536000; includeSubDomains')
+    return response
+
+
 def create_app():
     app = Flask(__name__)
     app.config["START_TIME"] = datetime.now(
@@ -60,6 +67,7 @@ def create_app():
     app.register_blueprint(cmd_bp)
     register_error_handlers(app)
     app.after_request(_gzip_response)
+    app.after_request(_security_headers)
     return app
 
 

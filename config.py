@@ -1,10 +1,24 @@
+import os
+
 VERSION = "1.1.0"
 
-# (连接超时, 读取超时) 秒
-REQUEST_TIMEOUT = (5, 15)
+# (连接超时, 读取超时) 秒 — overridable via NOX_REQUEST_TIMEOUT="5,15"
+_timeout_env = os.environ.get('NOX_REQUEST_TIMEOUT', '5,15')
+try:
+    _t = tuple(int(x.strip()) for x in _timeout_env.split(','))
+    if len(_t) == 2 and all(v > 0 for v in _t):
+        REQUEST_TIMEOUT = _t
+    else:
+        raise ValueError
+except (ValueError, AttributeError):
+    REQUEST_TIMEOUT = (5, 15)
 
 headers = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:89.0) Gecko/20100101 Firefox/89.0",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+    "User-Agent": os.environ.get(
+        'NOX_USER_AGENT',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) rv:89.0 '
+        'Gecko/20100101 Firefox/89.0'),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,"
+              "image/webp,*/*;q=0.8",
     "Accept-Language": "zh-CN",
 }

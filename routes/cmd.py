@@ -1,5 +1,4 @@
 import os
-import shlex
 import subprocess
 import tempfile
 
@@ -30,8 +29,8 @@ def cmd():
                                      delete=False) as handle:
         log_path = handle.name
     try:
-        subprocess.run(f'ps -ef > {shlex.quote(log_path)}', shell=True,
-                       check=False)
+        with open(log_path, 'w') as out:
+            subprocess.run(['ps', '-ef'], stdout=out, check=False)
         with open(log_path, 'r') as f:
             ret = '<br>'.join(f.readlines())
     finally:

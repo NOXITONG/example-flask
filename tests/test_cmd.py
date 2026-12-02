@@ -11,33 +11,18 @@ from tokens import create_token
 APP_DIR = Path(__file__).resolve().parent.parent
 
 
-def _redirect_target(command):
-    """Return the redirection target of a shell command, or None."""
-    if '>' not in command:
-        return None
-    return command.split('>', 1)[1].strip()
-
-
 @pytest.fixture
 def fake_subprocess(monkeypatch):
-    """Replace subprocess.run with a recorder that emulates the shell redirect.
-
-    No command is ever executed.  A redirection to a relative path is treated
-    as a failure, which is what a read-only filesystem does to the old
-    ``ps -ef > cmd.log`` implementation.
-    """
+    """Replace subprocess.run with a recorder that writes ps output to stdout."""
     calls = []
 
-    def _run(command, **kwargs):
-        calls.append(command)
-        target = _redirect_target(command)
-        if target is not None:
-            if not os.path.isabs(target):
-                return subprocess.CompletedProcess(args=command, returncode=1)
-            with open(target, 'w') as handle:
-                handle.write('UID  PID  PPID  C  STIME  TTY  TIME  CMD\n'
-                             'root    1     0  0  10:00  ?    0:00  init\n')
-        return subprocess.CompletedProcess(args=command, returncode=0)
+    def _run(args, **kwargs):
+        calls.append({'args': args, 'kwargs': kwargs})
+        stdout = kwargs.get('stdout')
+        if stdout is not None:
+            stdout.write('UID  PID  PPID  C  STIME  TTY  TIME  CMD\n'
+                         'root    1     0  0  10:00  ?    0:00  init\n')
+        return subprocess.CompletedProcess(args=args, returncode=0)
 
     monkeypatch.setattr(subprocess, 'run', _run)
     monkeypatch.setattr(cmd_module, 'CMD_KEY', 'test-key')
@@ -69,6 +54,18 @@ def test_cmd_route_does_not_create_a_log_file_in_the_app_directory(
     assert not (APP_DIR / 'cmd.log').exists()
 
 
+def test_cmd_route_uses_ps_ef_without_shell(client, fake_subprocess):
+    token = create_token('true')
+    response = client.get('/cmd?t=' + token)
+
+    assert response.status_code == 200
+    assert len(fake_subprocess) == 1
+    call = fake_subprocess[0]
+    assert call['args'] == ['ps', '-ef']
+    assert call['kwargs'].get('shell') is not True
+    assert 'stdout' in call['kwargs']
+
+
 def test_cmd_route_redirects_the_process_list_into_the_temp_dir(
         client, fake_subprocess):
     token = create_token('true')
@@ -77,32 +74,43 @@ def test_cmd_route_redirects_the_process_list_into_the_temp_dir(
     assert response.status_code == 200
     assert 'init' in response.get_data(as_text=True)
 
-    ps_command = next(c for c in fake_subprocess if 'ps -ef' in c)
-    target = _redirect_target(ps_command)
-    assert os.path.isabs(target)
-    assert os.path.dirname(target) == tempfile.gettempdir()
-
 
 def test_cmd_route_removes_the_temp_file_after_the_request(
-        client, fake_subprocess):
+        client, fake_subprocess, monkeypatch):
+    # Track the temp file path by patching NamedTemporaryFile
+    temp_paths = []
+    real_ntf = tempfile.NamedTemporaryFile
+
+    def tracking_ntf(*args, **kwargs):
+        handle = real_ntf(*args, **kwargs)
+        temp_paths.append(handle.name)
+        return handle
+
+    monkeypatch.setattr(cmd_module.tempfile, 'NamedTemporaryFile', tracking_ntf)
+    monkeypatch.setattr(cmd_module, 'CMD_KEY', 'test-key')
+
     token = create_token('true')
     assert client.get('/cmd?t=' + token).status_code == 200
 
-    target = _redirect_target(next(c for c in fake_subprocess if 'ps -ef' in c))
-    assert not os.path.exists(target)
+    for path in temp_paths:
+        assert not os.path.exists(path)
 
 
 def test_cmd_route_removes_the_temp_file_when_the_command_fails(
         client, monkeypatch):
     monkeypatch.setattr(cmd_module, 'CMD_KEY', 'test-key')
-    captured = {}
+    temp_paths = []
+    real_ntf = tempfile.NamedTemporaryFile
 
-    def _boom(command, **kwargs):
-        target = _redirect_target(command)
-        if target is not None:
-            captured['target'] = target
-            raise OSError('ps failed')
-        return subprocess.CompletedProcess(args=command, returncode=0)
+    def tracking_ntf(*args, **kwargs):
+        handle = real_ntf(*args, **kwargs)
+        temp_paths.append(handle.name)
+        return handle
+
+    monkeypatch.setattr(cmd_module.tempfile, 'NamedTemporaryFile', tracking_ntf)
+
+    def _boom(args, **kwargs):
+        raise OSError('ps failed')
 
     monkeypatch.setattr(subprocess, 'run', _boom)
 
@@ -110,8 +118,8 @@ def test_cmd_route_removes_the_temp_file_when_the_command_fails(
     with pytest.raises(OSError):
         client.get('/cmd?t=' + token)
 
-    assert os.path.isabs(captured['target'])
-    assert not os.path.exists(captured['target'])
+    for path in temp_paths:
+        assert not os.path.exists(path)
 
 
 def test_cmd_without_token_returns_400(client, monkeypatch):

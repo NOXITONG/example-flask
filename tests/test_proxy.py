@@ -584,3 +584,58 @@ def test_proxy_rejects_oversized_html(client, monkeypatch):
     _fake_get(monkeypatch, FakeResponse(huge, PAGE_URL))
     response = client.get(_proxy_url())
     assert response.status_code == 502
+
+
+def test_proxy_css_rewrites_at_import_without_url(client, monkeypatch):
+    css = b'@import "https://cdn.example.com/style.css"'
+    _fake_get(monkeypatch, FakeResponse(
+        css, CSS_URL, content_type="text/css; charset=utf-8", encoding="utf-8"))
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+    assert response.mimetype == 'text/css'
+
+    body = response.get_data(as_text=True)
+    assert 'cdn.example.com/style.css' not in body
+    match = re.search(r'@import "(/url\?t=[^"]*)"', body)
+    assert match is not None, body
+    assert _resolve_from(match.group(1)) == 'https://cdn.example.com/style.css'
+
+
+def test_proxy_css_rewrites_at_import_with_single_quotes(client, monkeypatch):
+    css = b"@import 'https://cdn.example.com/theme.css'"
+    _fake_get(monkeypatch, FakeResponse(
+        css, CSS_URL, content_type="text/css"))
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert 'cdn.example.com/theme.css' not in body
+    match = re.search(r"@import '(/url\?t=[^']*)'", body)
+    assert match is not None, body
+    assert _resolve_from(match.group(1)) == 'https://cdn.example.com/theme.css'
+
+
+def test_proxy_rejects_oversized_binary(client, monkeypatch):
+    huge = b'\x89PNG' + b'\x00' * (11 * 1024 * 1024)
+    _fake_get(monkeypatch, FakeResponse(
+        huge, IMAGE_URL, content_type="image/png"))
+    response = client.get(_proxy_url())
+    assert response.status_code == 502
+
+
+def test_proxy_rejects_oversized_css(client, monkeypatch):
+    huge = b'body{color:red}' + b' ' * (11 * 1024 * 1024)
+    _fake_get(monkeypatch, FakeResponse(
+        huge, CSS_URL, content_type="text/css"))
+    response = client.get(_proxy_url())
+    assert response.status_code == 502
+
+
+def test_proxy_response_has_security_headers(client, monkeypatch):
+    _fake_get(monkeypatch, FakeResponse(
+        b'<html><body><a href="/x">x</a></body></html>', PAGE_URL))
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+    assert response.headers.get('X-Frame-Options') == 'DENY'
+    assert 'Strict-Transport-Security' in response.headers

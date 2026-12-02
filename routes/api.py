@@ -1,4 +1,5 @@
 import time
+import threading
 from collections import OrderedDict
 from urllib.parse import urljoin, urlsplit
 
@@ -14,6 +15,10 @@ api_bp = Blueprint('api', __name__)
 
 # Shared session for favicon fetches (same as proxy: reuses TCP/TLS).
 _session = requests.Session()
+_adapter = requests.adapters.HTTPAdapter(
+    pool_connections=20, pool_maxsize=20)
+_session.mount('http://', _adapter)
+_session.mount('https://', _adapter)
 
 FAVICON_TTL = 86400
 FAVICON_MAX_ENTRIES = 512
@@ -21,11 +26,13 @@ FAVICON_TIMEOUT = (3, 5)
 FAVICON_MAX_BYTES = 256 * 1024
 FAVICON_REDIRECTS = 3
 _favicon_cache = OrderedDict()
+_favicon_lock = threading.Lock()
 
 # Simple token-bucket rate limiter for /api/token: 10 requests per minute.
 _TOKEN_RATE_LIMIT = 10
 _TOKEN_RATE_WINDOW = 60
 _token_times = []
+_token_lock = threading.Lock()
 
 _UNSAFE_SCHEMES = ('javascript:', 'data:', 'vbscript:', 'file:', 'ftp:',
                    'mailto:', 'tel:', 'about:', 'blob:')
@@ -35,11 +42,11 @@ _REDIRECT_CODES = (301, 302, 303, 307, 308)
 @api_bp.route('/api/token', methods=['POST'])
 def api_token():
     now = time.time()
-    global _token_times
-    _token_times = [t for t in _token_times if now - t < _TOKEN_RATE_WINDOW]
-    if len(_token_times) >= _TOKEN_RATE_LIMIT:
-        return jsonify({'error': 'rate limit exceeded, try again later'}), 429
-    _token_times.append(now)
+    with _token_lock:
+        _token_times[:] = [t for t in _token_times if now - t < _TOKEN_RATE_WINDOW]
+        if len(_token_times) >= _TOKEN_RATE_LIMIT:
+            return jsonify({'error': 'rate limit exceeded, try again later'}), 429
+        _token_times.append(now)
 
     data = request.get_json(silent=True)
     url = data.get('url') if isinstance(data, dict) else None
@@ -124,22 +131,24 @@ def _find_icon_url(page_url, body):
 
 
 def _cache_get(key):
-    entry = _favicon_cache.get(key)
-    if not entry:
-        return None
-    expires, body, mime = entry
-    if expires <= time.time():
-        _favicon_cache.pop(key, None)
-        return None
-    _favicon_cache.move_to_end(key)
-    return body, mime
+    with _favicon_lock:
+        entry = _favicon_cache.get(key)
+        if not entry:
+            return None
+        expires, body, mime = entry
+        if expires <= time.time():
+            _favicon_cache.pop(key, None)
+            return None
+        _favicon_cache.move_to_end(key)
+        return body, mime
 
 
 def _cache_set(key, body, mime):
-    _favicon_cache[key] = (time.time() + FAVICON_TTL, body, mime)
-    _favicon_cache.move_to_end(key)
-    while len(_favicon_cache) > FAVICON_MAX_ENTRIES:
-        _favicon_cache.popitem(last=False)
+    with _favicon_lock:
+        _favicon_cache[key] = (time.time() + FAVICON_TTL, body, mime)
+        _favicon_cache.move_to_end(key)
+        while len(_favicon_cache) > FAVICON_MAX_ENTRIES:
+            _favicon_cache.popitem(last=False)
 
 
 def _image_response(body, mime):
