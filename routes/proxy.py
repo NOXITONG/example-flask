@@ -91,8 +91,9 @@ def _collect_css_match(match, base_url, scheme, resolved):
     """
     value = _css_match_url(match)
     if value:
-        absolute = _absolute_url(value.strip(), base_url, scheme)
-        resolved[value.strip()] = absolute
+        value = value.strip()
+        absolute = _absolute_url(value, base_url, scheme)
+        resolved[value] = absolute
     return match.group(0)
 
 
@@ -102,7 +103,8 @@ def _rewrite_css_match(match, base_url, scheme, token_map, resolved):
     value = _css_match_url(match)
     if not value:
         return raw
-    absolute = resolved.get(value.strip())
+    value = value.strip()
+    absolute = resolved.get(value)
     if absolute is None:
         return raw
     if match.group('import_url') is not None:

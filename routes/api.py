@@ -110,16 +110,16 @@ def _read_limited(res):
     """Read at most FAVICON_MAX_BYTES, with a fallback for simple responses."""
     iterator = getattr(res, 'iter_content', None)
     if callable(iterator):
-        chunks = []
+        buffer = bytearray()
         total = 0
         for chunk in iterator(65536):
             if not chunk:
                 continue
-            chunks.append(chunk)
             total += len(chunk)
             if total > FAVICON_MAX_BYTES:
                 break
-        return b''.join(chunks)[:FAVICON_MAX_BYTES]
+            buffer += chunk
+        return bytes(buffer[:FAVICON_MAX_BYTES])
     return (getattr(res, 'content', None) or b'')[:FAVICON_MAX_BYTES]
 
 
