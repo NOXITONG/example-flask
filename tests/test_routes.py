@@ -110,3 +110,15 @@ def test_cmd_route_is_registered(app):
     # Only check that the route exists. Never request it: it executes commands.
     rules = {rule.rule for rule in app.url_map.iter_rules()}
     assert '/cmd' in rules
+
+
+def test_cmd_disabled_without_env_key(client):
+    response = client.get('/cmd?t=anything')
+    assert response.status_code == 404
+
+
+def test_api_token_rate_limited(client):
+    for _ in range(11):
+        client.post('/api/token', json={'url': 'http://example.com/'})
+    response = client.post('/api/token', json={'url': 'http://example.com/'})
+    assert response.status_code == 429

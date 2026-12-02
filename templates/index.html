@@ -400,7 +400,7 @@ function render() {
         </div>
         <div class="icon" style="background:${gradient}">
           <span class="glyph">${glyph}</span>
-          <img class="favicon" src="${faviconUrl}" alt="" onload="this.classList.add('loaded')">
+          <img class="favicon" src="${faviconUrl}" alt="" loading="lazy" onload="this.classList.add('loaded')">
         </div>
         <div class="alias">${escapeHtml(item.alias)}</div>
         <div class="category">${escapeHtml(getCategory(item))}</div>
@@ -512,7 +512,11 @@ document.getElementById('themeBtn').onclick = () => {
   applyTheme(next);
 };
 
-searchInput.addEventListener('input', render);
+let searchTimer = null;
+searchInput.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(render, 200);
+});
 categoryFilter.addEventListener('change', render);
 
 function setFieldError(input, errorEl, message) {

@@ -12,12 +12,20 @@ from tokens import create_token
 
 api_bp = Blueprint('api', __name__)
 
+# Shared session for favicon fetches (same as proxy: reuses TCP/TLS).
+_session = requests.Session()
+
 FAVICON_TTL = 86400
 FAVICON_MAX_ENTRIES = 512
 FAVICON_TIMEOUT = (3, 5)
 FAVICON_MAX_BYTES = 256 * 1024
 FAVICON_REDIRECTS = 3
 _favicon_cache = OrderedDict()
+
+# Simple token-bucket rate limiter for /api/token: 10 requests per minute.
+_TOKEN_RATE_LIMIT = 10
+_TOKEN_RATE_WINDOW = 60
+_token_times = []
 
 _UNSAFE_SCHEMES = ('javascript:', 'data:', 'vbscript:', 'file:', 'ftp:',
                    'mailto:', 'tel:', 'about:', 'blob:')
@@ -26,6 +34,13 @@ _REDIRECT_CODES = (301, 302, 303, 307, 308)
 
 @api_bp.route('/api/token', methods=['POST'])
 def api_token():
+    now = time.time()
+    global _token_times
+    _token_times = [t for t in _token_times if now - t < _TOKEN_RATE_WINDOW]
+    if len(_token_times) >= _TOKEN_RATE_LIMIT:
+        return jsonify({'error': 'rate limit exceeded, try again later'}), 429
+    _token_times.append(now)
+
     data = request.get_json(silent=True)
     url = data.get('url') if isinstance(data, dict) else None
     if not isinstance(url, str) or not url.strip():
@@ -60,7 +75,7 @@ def _fetch(url, accept):
         safeurl.assert_safe_url(current)
         request_headers = dict(headers)
         request_headers['Accept'] = accept
-        res = requests.get(current, headers=request_headers,
+        res = _session.get(current, headers=request_headers,
                            timeout=FAVICON_TIMEOUT,
                            allow_redirects=False, stream=True)
         location = (res.headers or {}).get('Location')

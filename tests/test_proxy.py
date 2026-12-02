@@ -546,3 +546,41 @@ def test_catch_all_blocks_unsafe_upstream_without_fetch(client, monkeypatch):
 
     assert response.status_code == 403
     assert not calls
+
+
+@pytest.mark.parametrize('blocked', [
+    'ftp://example.com/file',
+    'gopher://example.com/',
+    'file:///etc/passwd',
+])
+def test_proxy_blocks_non_http_schemes_without_fetch(client, monkeypatch, blocked):
+    calls = []
+    monkeypatch.setattr(proxy_module._session, 'get',
+                        lambda *args, **kwargs: calls.append(1))
+
+    response = client.get('/url?t=' + create_token(blocked))
+    assert response.status_code == 403
+    assert not calls
+
+
+def test_proxy_html_response_has_nosniff(client, monkeypatch):
+    _fake_get(monkeypatch, FakeResponse(
+        b'<html><body><a href="/x">x</a></body></html>', PAGE_URL))
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+    assert response.headers.get('X-Content-Type-Options') == 'nosniff'
+
+
+def test_proxy_css_response_has_nosniff(client, monkeypatch):
+    _fake_get(monkeypatch, FakeResponse(
+        b'body{color:red}', CSS_URL, content_type='text/css'))
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+    assert response.headers.get('X-Content-Type-Options') == 'nosniff'
+
+
+def test_proxy_rejects_oversized_html(client, monkeypatch):
+    huge = b'<html><body>' + b'x' * (6 * 1024 * 1024) + b'</body></html>'
+    _fake_get(monkeypatch, FakeResponse(huge, PAGE_URL))
+    response = client.get(_proxy_url())
+    assert response.status_code == 502

@@ -51,6 +51,7 @@ def create_app():
     app = Flask(__name__)
     app.config["START_TIME"] = datetime.now(
         timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+    app.config['MAX_CONTENT_LENGTH'] = 64 * 1024  # 64 KB JSON body cap
     app.json.ensure_ascii = False
 
     app.register_blueprint(main_bp)

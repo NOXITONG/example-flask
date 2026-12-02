@@ -21,6 +21,7 @@ DOCTYPE_RE = re.compile(rb'<\s*!doctype\b', re.IGNORECASE)
 NO_CACHE_RE = re.compile(r'\b(?:no-cache|no-store)\b', re.IGNORECASE)
 HTML_TYPES = ('text/html', 'application/xhtml+xml')
 LINK_ATTRS = ('href', 'src', 'action')
+MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB cap on proxied HTML pages
 
 NOX_COOKIE = 'nox_upstream'
 NOX_COOKIE_MAX_AGE = 86400
@@ -200,11 +201,15 @@ def fetch_and_rewrite(target_url, token=None):
                                              target_url)
                 return render_error('页面处理失败', 500)
             return Response(css_text, mimetype="text/css",
-                            headers={"Cache-Control": cache_control})
+                            headers={"Cache-Control": cache_control,
+                                     "X-Content-Type-Options": "nosniff"})
         return Response(res.content, content_type=content_type,
-                        headers={"Cache-Control": cache_control})
+                        headers={"Cache-Control": cache_control,
+                                 "X-Content-Type-Options": "nosniff"})
 
     try:
+        if len(res.content) > MAX_HTML_BYTES:
+            return render_error('目标页面过大，无法代理', 502)
         doc, doctype = _parse_html(res.content)
         scheme = urlsplit(res.url).scheme
 
@@ -228,7 +233,8 @@ def fetch_and_rewrite(target_url, token=None):
 
     response = Response(body, mimetype="text/html",
                         headers={"Content-Type": "text/html; charset=utf-8",
-                                 "Cache-Control": cache_control})
+                                 "Cache-Control": cache_control,
+                                 "X-Content-Type-Options": "nosniff"})
     if token:
         # Give JS-initiated subresources a way to identify the current
         # upstream without depending on the Referer header alone.

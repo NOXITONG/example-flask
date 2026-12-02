@@ -25,6 +25,8 @@ def _is_blocked_ip(ip):
 def assert_safe_url(url):
     """Reject any host that resolves to a local/private/metadata address."""
     parts = urlsplit(url)
+    if parts.scheme.lower() not in ('http', 'https'):
+        raise ValueError('only http/https allowed')
     host = parts.hostname
     if not host:
         raise ValueError('missing hostname')
