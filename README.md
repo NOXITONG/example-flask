@@ -38,7 +38,7 @@ sequenceDiagram
     participant U as 上游站点
 
     B->>S: POST /api/token {"url": "https://example.com/"}
-    S->>S: 请求体校验 + 限速（10 次/分钟）
+    S->>S: 请求体校验 + 限速（200 次/分钟）
     S->>S: create_token：铸造令牌并原子写入 tokens.json
     S-->>B: {"token": "Ab3xK9..."}
 
@@ -138,7 +138,7 @@ errors.py         统一错误页（400/403/404/500/502/504）
 routes/           main（导航页）、api（令牌/favicon/健康检查）、
                   proxy（页面代理与 SPA 兜底）、cmd（远程命令）
 templates/        index.html（导航页）、error.html（错误页）
-tests/            pytest 用例（112 个）
+tests/            pytest 用例（116 个）
 requirements.txt  运行时依赖
 requirements-dev.txt  测试依赖（pytest、beautifulsoup4）
 Procfile          进程启动配置
