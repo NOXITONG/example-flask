@@ -158,7 +158,10 @@ def _load_unlocked():
     try:
         with TOKEN_STORE.open('r', encoding='utf-8') as handle:
             data = json.load(handle)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        # Log the failure reason for debugging (e.g. corrupted file).
+        import logging
+        logging.warning('token store load failed: %s', exc)
         _rebuild_reverse_unlocked()
         return
     if not isinstance(data, dict):

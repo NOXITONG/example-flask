@@ -69,9 +69,6 @@ def _cache_control(normalized_type, upstream):
     return 'public, max-age=3600'
 
 
-# _token_map inlined where used to avoid a tiny function-call overhead.
-
-
 def _css_match_url(match):
     """Return the raw URL value of a combined CSS rule match, if any."""
     import_url = match.group('import_url')
