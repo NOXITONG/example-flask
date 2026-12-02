@@ -668,3 +668,53 @@ def test_proxy_response_has_security_headers(client, monkeypatch):
     assert response.status_code == 200
     assert response.headers.get('X-Frame-Options') == 'DENY'
     assert 'Strict-Transport-Security' in response.headers
+
+
+def test_proxy_rewrites_meta_refresh(client, monkeypatch):
+    html = (
+        '<html><head>'
+        '<meta http-equiv="refresh" content="0;url=/next">'
+        '</head><body>'
+        '<object data="/app.swf">obj</object>'
+        '<video poster="/poster.png"></video>'
+        '</body></html>'
+    )
+    _fake_get(monkeypatch, FakeResponse(html.encode('utf-8'), PAGE_URL))
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+    soup = BeautifulSoup(response.get_data(as_text=True), 'html.parser')
+
+    content = soup.find('meta')['content']
+    assert content.startswith('0;url=/url?t=')
+    assert _resolve_from(content.split('url=', 1)[1]) == \
+        'https://example.org/next'
+    assert _resolve_from(soup.find('object')['data']) == \
+        'https://example.org/app.swf'
+    assert _resolve_from(soup.find('video')['poster']) == \
+        'https://example.org/poster.png'
+
+
+def test_proxy_meta_refresh_preserves_quotes_and_ignores_other_meta(
+        client, monkeypatch):
+    html = (
+        '<html><head>'
+        '<meta http-equiv="refresh" content="5; URL=\'/next\'">'
+        '<meta name="description" content="0;url=/keep">'
+        '</head><body></body></html>'
+    )
+    _fake_get(monkeypatch, FakeResponse(html.encode('utf-8'), PAGE_URL))
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+    soup = BeautifulSoup(response.get_data(as_text=True), 'html.parser')
+
+    refresh = soup.find('meta', attrs={'http-equiv': 'refresh'})
+    content = refresh['content']
+    assert content.startswith("5; URL='/url?t=")
+    assert content.endswith("'")
+    token = re.search(r'/url\?t=([A-Za-z0-9_-]+)', content).group(1)
+    assert resolve_token(token) == 'https://example.org/next'
+
+    description = soup.find('meta', attrs={'name': 'description'})
+    assert description['content'] == '0;url=/keep'

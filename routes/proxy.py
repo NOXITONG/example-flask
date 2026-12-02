@@ -27,6 +27,9 @@ CSS_RULE_RE = re.compile(
     re.IGNORECASE | re.DOTALL)
 DOCTYPE_RE = re.compile(rb'<\s*!doctype\b', re.IGNORECASE)
 NO_CACHE_RE = re.compile(r'\b(?:no-cache|no-store)\b', re.IGNORECASE)
+META_REFRESH_RE = re.compile(
+    r'^(\s*\d+\s*;\s*url\s*=\s*)(?P<quote>["\']?)(?P<url>.*?)(?P=quote)\s*$',
+    re.IGNORECASE)
 HTML_TYPES = ('text/html', 'application/xhtml+xml')
 MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB cap on proxied HTML pages
 MAX_BINARY_BYTES = 10 * 1024 * 1024  # 10 MB cap on non-HTML responses
@@ -151,7 +154,7 @@ def _parse_html(content):
 
 
 def _collect_html_urls(doc, base_url, scheme, collected,
-                       link_targets, srcset_targets):
+                       link_targets, srcset_targets, meta_targets):
     """First pass: resolve every URL once and remember where it belongs."""
     for element in doc.iter('*'):
         # ES module scripts resolve their internal relative imports
@@ -162,14 +165,30 @@ def _collect_html_urls(doc, base_url, scheme, collected,
         # ones load straight from upstream.
         if element.tag == 'script':
             continue
-        # Fetch all relevant attributes in one pass.
+        # A meta refresh redirects the browser itself: if left alone it
+        # exposes the upstream address and bypasses the proxy entirely.
+        if element.tag == 'meta' and \
+                (element.get('http-equiv') or '').strip().lower() == 'refresh':
+            match = META_REFRESH_RE.match(element.get('content') or '')
+            if match:
+                absolute = _absolute_url(match.group('url').strip(),
+                                         base_url, scheme)
+                if absolute is not None:
+                    collected.append(absolute)
+                    meta_targets.append((element, match.group(1),
+                                         match.group('quote'), absolute))
+        # Fetch all relevant attributes in one pass. data/poster only
+        # count as URLs on <object>/<video>, never on arbitrary elements.
         href = element.get('href')
         src = element.get('src')
         action = element.get('action')
         srcset = element.get('srcset')
-        if not (href or src or action or srcset):
+        data = element.get('data') if element.tag == 'object' else None
+        poster = element.get('poster') if element.tag == 'video' else None
+        if not (href or src or action or srcset or data or poster):
             continue
-        for attr, value in (('href', href), ('src', src), ('action', action)):
+        for attr, value in (('href', href), ('src', src), ('action', action),
+                            ('data', data), ('poster', poster)):
             if not value:
                 continue
             absolute = _absolute_url(value, base_url, scheme)
@@ -188,7 +207,7 @@ def _collect_html_urls(doc, base_url, scheme, collected,
         srcset_targets.append((element, entries))
 
 
-def _rewrite_html_urls(link_targets, srcset_targets, token_map):
+def _rewrite_html_urls(link_targets, srcset_targets, token_map, meta_targets):
     """Second pass: apply replacements using the pre-built token map."""
     for element, attr, absolute in link_targets:
         element.set(attr, '/url?t=' + token_map[absolute])
@@ -202,6 +221,10 @@ def _rewrite_html_urls(link_targets, srcset_targets, token_map):
                 candidates.append('/url?t=' + token_map[absolute]
                                   + (' ' + descriptor if descriptor else ''))
         element.set('srcset', ', '.join(candidates))
+
+    for element, prefix, quote, absolute in meta_targets:
+        element.set('content',
+                    f'{prefix}{quote}/url?t={token_map[absolute]}{quote}')
 
 
 def _read_capped(res, max_bytes):
@@ -352,15 +375,17 @@ def fetch_and_rewrite(target_url, token=None):
         collected = []
         link_targets = []
         srcset_targets = []
+        meta_targets = []
         _collect_html_urls(doc, res.url, scheme, collected,
-                           link_targets, srcset_targets)
+                           link_targets, srcset_targets, meta_targets)
         # Dedupe before minting: repeated URLs (common on real pages)
         # would otherwise cost a reverse-index lookup per duplicate.
         unique_collected = list(dict.fromkeys(collected))
         token_map = dict(zip(unique_collected, create_tokens(unique_collected)))
 
         # Second pass: apply the replacements using the pre-built mapping.
-        _rewrite_html_urls(link_targets, srcset_targets, token_map)
+        _rewrite_html_urls(link_targets, srcset_targets, token_map,
+                           meta_targets)
         serialize_kwargs = {'encoding': 'unicode', 'method': 'html'}
         if doctype:
             serialize_kwargs['doctype'] = doctype
