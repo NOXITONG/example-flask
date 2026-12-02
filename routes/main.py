@@ -21,11 +21,26 @@ _GATE_RATE_WINDOW = 60
 _gate_times = []
 _gate_lock = threading.Lock()
 
+# Gate pages differ only by the error message, which comes from a fixed set
+# of server-controlled strings, so render each variant once instead of
+# re-running Jinja on every locked request (the first page every visitor
+# sees before unlocking).
+_gate_cache = {}
+
+
+def _gate_page(error):
+    """Return the cached gate page for *error* (rendered once per variant)."""
+    body = _gate_cache.get(error)
+    if body is None:
+        body = render_template('gate.html', error=error)
+        _gate_cache[error] = body
+    return body
+
 
 @main_bp.route('/')
 def index():
     if INDEX_PASSWORD and not session.get('index_unlocked'):
-        return render_template('gate.html', error='')
+        return _gate_page('')
     cached = current_app.config.get(_INDEX_CACHE_KEY)
     if cached is None:
         cached = render_template('index.html',
@@ -43,13 +58,12 @@ def index_gate():
     with _gate_lock:
         _gate_times[:] = [t for t in _gate_times if now - t < _GATE_RATE_WINDOW]
         if len(_gate_times) >= _GATE_RATE_LIMIT:
-            return render_template('gate.html',
-                                  error='尝试过于频繁，请一分钟后再试'), 429
+            return _gate_page('尝试过于频繁，请一分钟后再试'), 429
         _gate_times.append(now)
 
     # Constant-time comparison so a wrong password cannot be timed.
     if not secrets.compare_digest(request.form.get('password', ''),
                                   INDEX_PASSWORD):
-        return render_template('gate.html', error='密码错误'), 401
+        return _gate_page('密码错误'), 401
     session['index_unlocked'] = True
     return redirect('/')
