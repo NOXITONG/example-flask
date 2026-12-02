@@ -43,20 +43,21 @@ def _accepts_gzip():
     if ', gzip;q=0' in header or header.endswith(';q=0'):
         return False
     # More precise: parse tokens and check for q=0 on gzip specifically.
+    # Use a simple loop without partition to reduce function call overhead.
     for token in header.split(','):
         token = token.strip()
         if not token:
             continue
+        if token == 'gzip':
+            return True
         if ';' in token:
-            encoding, _, params = token.partition(';')
+            encoding, _, params = token.split(';', 1)
             encoding = encoding.strip()
             params = params.strip()
             if encoding == 'gzip' and 'q=0' in params:
                 return False
             if encoding == 'gzip':
                 return True
-        elif token == 'gzip':
-            return True
     return False
 
 

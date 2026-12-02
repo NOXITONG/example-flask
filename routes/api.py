@@ -151,7 +151,8 @@ def _cache_get(key):
         if not entry:
             return None
         expires, body, mime = entry
-        if expires <= time.time():
+        now = time.time()
+        if expires <= now:
             _favicon_cache.pop(key, None)
             return None
         _favicon_cache.move_to_end(key)
@@ -165,6 +166,15 @@ def _cache_set(key, body, mime):
         _favicon_cache[key] = (time.time() + FAVICON_TTL, body, mime)
         while len(_favicon_cache) > FAVICON_MAX_ENTRIES:
             _favicon_cache.popitem(last=False)
+
+# Pre-normalize URL for favicon cache key to avoid duplicate entries.
+def _normalize_favicon_key(url):
+    """Normalize URL for favicon cache key: strip query params that don't affect the icon."""
+    if not url:
+        return url
+    parts = urlsplit(url)
+    # Keep only scheme, netloc, and path for the cache key.
+    return f'{parts.scheme}://{parts.netloc}{parts.path}'
 
 
 def _image_response(body, mime):
@@ -203,7 +213,9 @@ def api_favicon():
     if not target:
         return _fallback_response('')
 
-    cached = _cache_get(target)
+    # Use normalized URL (scheme+netloc+path) as cache key.
+    cache_key = _normalize_favicon_key(target)
+    cached = _cache_get(cache_key)
     if cached:
         return _image_response(*cached)
 

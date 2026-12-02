@@ -37,6 +37,9 @@ LEGACY_AES_PREFIX = 'U2FsdGVkX1'
 LEGACY_LINK_MESSAGE = '这是旧版加密链接，已无法使用，请从工具箱重新打开该链接'
 
 
+# Cache urlsplit results for absolute URLs to avoid re-parsing.
+_urlsplit_cache = {}
+
 def _absolute_url(value, base_url, scheme):
     """Resolve *value* against *base_url* and return an absolute http(s) URL.
 
@@ -53,7 +56,12 @@ def _absolute_url(value, base_url, scheme):
     # Already-absolute http(s) URLs pass through urljoin unchanged, so
     # return them directly and skip the parse entirely.
     if value.startswith('http://') or value.startswith('https://'):
-        return value
+        # Cache urlsplit result for reuse in other functions.
+        cached = _urlsplit_cache.get(value)
+        if cached is None:
+            cached = urlsplit(value)
+            _urlsplit_cache[value] = cached
+        return value if cached.scheme in ('http', 'https') else None
     absolute = urljoin(base_url, value)
     if urlsplit(absolute).scheme not in ('http', 'https'):
         return None
@@ -137,14 +145,6 @@ def _collect_html_urls(doc, base_url, scheme, collected,
                        link_targets, srcset_targets):
     """First pass: resolve every URL once and remember where it belongs."""
     for element in doc.iter('*'):
-        # Fetch each attribute once: the short-circuit below and the
-        # rewrite loop both need them, and most elements carry none.
-        href = element.get('href')
-        src = element.get('src')
-        action = element.get('action')
-        srcset = element.get('srcset')
-        if not (href or src or action or srcset):
-            continue
         # ES module scripts resolve their internal relative imports
         # (import("./chunk.js")) against their own URL, so rewriting src
         # breaks the whole module graph and client-side rendering (e.g.
@@ -152,6 +152,13 @@ def _collect_html_urls(doc, base_url, scheme, collected,
         # srcs still reach the SPA catch-all via the cookie; absolute
         # ones load straight from upstream.
         if element.tag == 'script':
+            continue
+        # Fetch all relevant attributes in one pass.
+        href = element.get('href')
+        src = element.get('src')
+        action = element.get('action')
+        srcset = element.get('srcset')
+        if not (href or src or action or srcset):
             continue
         for attr, value in (('href', href), ('src', src), ('action', action)):
             if not value:
