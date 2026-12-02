@@ -488,7 +488,7 @@ def url():
     if target is None:
         return render_error('链接无效或已过期', 400)
 
-    if not urlsplit(target).scheme:
+    if '://' not in target:
         target = f'http://{target}'
     # GET forms put their fields in the query string; forward them upstream.
     # ``t`` is the proxy's token parameter, not an upstream query parameter.
@@ -556,7 +556,7 @@ def asset(asset_path):
         return render_error('页面不存在', 404)
 
     # Map against the upstream origin only: observed URLs are root-relative.
-    if not urlsplit(target).scheme:
+    if '://' not in target:
         target = f'http://{target}'
     parts = urlsplit(target)
     upstream = f'{parts.scheme}://{parts.netloc}/{asset_path}'

@@ -108,6 +108,16 @@ def test_proxy_rewrites_links(client, get_calls):
     ]
 
 
+def test_proxy_normalizes_schemeless_host_port(client, get_calls):
+    # urlsplit('example.com:8080').scheme is 'example.com', so a scheme check
+    # would leave the target schemeless and get rejected by the SSRF guard.
+    response = client.get(_proxy_url('example.com:8080'))
+
+    assert response.status_code == 200
+    assert len(get_calls) == 1
+    assert get_calls[0]['url'] == 'http://example.com:8080'
+
+
 def test_proxy_url_merges_query_params(client, get_calls):
     response = client.get(_proxy_url() + '&q=hello')
 

@@ -275,6 +275,18 @@ def test_index_gate_correct_password_unlocks(client, monkeypatch):
     assert '添加网页框' in body
 
 
+def test_index_gate_non_ascii_password(client, monkeypatch):
+    import routes.main as main_module
+    main_module._gate_times.clear()  # earlier gate tests share this bucket
+    _set_password(monkeypatch, '密码123')
+    # Both sides are UTF-8 encoded before compare_digest, so non-ASCII
+    # passwords unlock normally instead of raising TypeError (500).
+    assert client.post('/', data={'password': '密码123'}).status_code in (
+        301, 302, 303, 308)
+    assert '添加网页框' in client.get('/').get_data(as_text=True)
+    assert client.post('/', data={'password': '错误密码'}).status_code == 401
+
+
 def test_index_gate_rate_limited(client, monkeypatch):
     import routes.main as main_module
     _set_password(monkeypatch, 's3cret-pass')

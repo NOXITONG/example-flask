@@ -71,8 +71,12 @@ def index_gate():
         _gate_times.append(now)
 
     # Constant-time comparison so a wrong password cannot be timed.
-    if not secrets.compare_digest(request.form.get('password', ''),
-                                  INDEX_PASSWORD):
+    # compare_digest(str, str) raises TypeError on non-ASCII input, so
+    # encode both sides as UTF-8 bytes (still constant-time).
+    if not secrets.compare_digest(
+            request.form.get('password', '').encode('utf-8'),
+            INDEX_PASSWORD.encode('utf-8')):
         return _gate_page('密码错误'), 401
     session['index_unlocked'] = True
+    session.permanent = True
     return redirect('/')

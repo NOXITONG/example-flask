@@ -16,7 +16,7 @@
 | `/api/favicon` | GET | 站点图标接口。传入明文 `url`，抓取站点图标并返回图片（一天缓存），失败回退 SVG 字母图标 |
 | `/healthz` | GET | 健康检查。返回 `{"status": "ok"}`，不访问网络或数据库 |
 | `/url` | GET | 网页代理。`t=<token>` 解析出真实地址后服务端抓取页面，改写全部链接后返回 |
-| `/cmd` | GET | 远程命令执行。`t=<token>` 解析出命令后在本机执行（默认关闭，需环境变量开启） |
+| `/cmd` | GET | 进程列表。`t=<token>` 仅作访问凭据校验，返回本机 `ps -ef` 的输出（默认关闭，需环境变量开启） |
 | `/<path>` | GET | SPA 子资源兜底路由。按 Cookie/Referer 中的令牌转发到同一上游 |
 
 ### 导航页链接的导入与导出
@@ -138,7 +138,7 @@ errors.py         统一错误页（400/403/404/500/502/504）
 routes/           main（导航页）、api（令牌/favicon/健康检查）、
                   proxy（页面代理与 SPA 兜底）、cmd（远程命令）
 templates/        index.html（导航页）、error.html（错误页）
-tests/            pytest 用例（116 个）
+tests/            pytest 用例（118 个）
 requirements.txt  运行时依赖
 requirements-dev.txt  测试依赖（pytest、beautifulsoup4）
 Procfile          进程启动配置
@@ -197,7 +197,7 @@ python -m pytest -q
 
 ## 安全提示
 
-- `/cmd` 接口会执行传入的任意系统命令，且没有身份校验。请勿将该服务暴露到公网，以免服务器被任意控制。默认关闭，需 `NOX_CMD_KEY` 环境变量显式开启
+- `/cmd` 接口只返回固定的进程列表（`ps -ef`），会暴露本机进程信息，且没有身份校验（仅校验令牌有效性）。请勿将该服务暴露到公网。默认关闭，需 `NOX_CMD_KEY` 环境变量显式开启
 - 导航页访问密码门禁默认开启（默认密码 `neiSTvamBm`，见上文）；请用 `NOX_INDEX_PASSWORD` 设置强随机值，不要把密码写进代码或提交到仓库
 - `tokens.json` 以明文保存 URL 与命令，请限制其文件权限
 - 旧的 AES 加密链接已不再被支持，需重新添加
