@@ -52,7 +52,7 @@ sequenceDiagram
 ```mermaid
 flowchart LR
     subgraph 内存["进程内存（热路径）"]
-        T["_tokens<br/>token → {url, created}"]
+        T["_tokens<br/>token → {url, created, accessed}"]
         R["_reverse<br/>url → token（反查索引）"]
     end
     subgraph 磁盘["磁盘（持久化）"]
@@ -68,7 +68,7 @@ flowchart LR
 
 - **反查索引**：同一 URL 重复出现时直接复用已有令牌，不重复铸造、不重复落盘
 - **stat 签名跳过重载**：`(mtime_ns, size, inode)` 未变就跳过整文件 JSON 重解析——每代理一个页面省一次文件读
-- **容量与过期**：最多 5000 条、FIFO 淘汰；超过 30 天的条目按需清理（60 秒一次全扫 + 每次访问的单条检查）
+- **容量与过期**：最多 5000 条、按最近访问时间 LRU 淘汰（页面加载中反复解析的令牌保持活跃，被放弃页面的令牌先被淘汰）；超过 30 天的条目按需清理（60 秒一次全扫 + 每次访问的单条检查）
 - **跨进程安全**：`flock` 锁文件串行化同一主机上的多进程写入；多主机需共享存储自身支持并发
 - **持久化语义**：服务重启后 `tokens.json` 仍在则链接继续有效；删除文件会使已有链接失效
 

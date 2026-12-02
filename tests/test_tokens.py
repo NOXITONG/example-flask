@@ -94,6 +94,29 @@ def test_fifo_cap_evicts_oldest(store, monkeypatch):
         assert len(json.load(handle)) == 8
 
 
+def test_cap_evicts_least_recently_used(store, monkeypatch):
+    """Tokens that keep being resolved survive eviction; idle ones go first.
+
+    Regression test for the GitHub README image breakage: FIFO eviction
+    dropped a loading page's own tokens as each HTML subresource minted
+    newer ones, so the page's later requests hit 400.
+    """
+    monkeypatch.setattr(tokens, 'MAX_ENTRIES', 8)
+    page = [tokens.create_token(f'https://example.com/page/{i}') for i in range(4)]
+    # The browser resolves two of the page's tokens while the page loads.
+    assert tokens.resolve_token(page[0]) == 'https://example.com/page/0'
+    assert tokens.resolve_token(page[1]) == 'https://example.com/page/1'
+    # New traffic pushes the store over the cap.
+    for i in range(6):
+        tokens.create_token(f'https://example.com/other/{i}')
+    assert len(tokens._tokens) == 8
+    # Hot tokens (resolved) survive; the idle ones from the same page are gone.
+    assert tokens.resolve_token(page[0]) == 'https://example.com/page/0'
+    assert tokens.resolve_token(page[1]) == 'https://example.com/page/1'
+    assert tokens.resolve_token(page[2]) is None
+    assert tokens.resolve_token(page[3]) is None
+
+
 def test_expired_token_is_not_resolved(store, monkeypatch):
     token = tokens.create_token(ASCII_URL)
     monkeypatch.setattr(tokens, 'MAX_AGE_SECONDS', -1)

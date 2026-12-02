@@ -58,7 +58,7 @@ MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 _CLEANUP_INTERVAL = 60  # seconds between full expiry sweeps
 
 _lock = threading.Lock()
-_tokens = {}  # token -> {"url": str, "created": epoch seconds}
+_tokens = {}  # token -> {"url": str, "created": epoch, "accessed": epoch}
 _reverse = {}  # url -> token, maintained incrementally
 _last_cleanup_time = 0.0
 # Cheap identity of the on-disk store; skipping a reload when this matches
@@ -109,6 +109,20 @@ def _is_expired(entry, now=None):
         return False
     now = time.time() if now is None else now
     return now - created > MAX_AGE_SECONDS
+
+
+def _access_time(entry):
+    """Return the last-access epoch of *entry*, falling back to creation.
+
+    Entries written by older versions have no ``accessed`` field; treating
+    their creation time as access time keeps them evicted in creation order,
+    which matches the old FIFO behaviour for stale data.
+    """
+    accessed = entry.get('accessed')
+    if isinstance(accessed, (int, float)):
+        return accessed
+    created = entry.get('created')
+    return created if isinstance(created, (int, float)) else 0.0
 
 
 def _remove_reverse_for(token, entry):
@@ -201,12 +215,19 @@ def _maybe_drop_expired_unlocked():
 
 
 def _enforce_cap_unlocked():
-    """Drop expired entries first, then evict oldest until within the cap."""
+    """Drop expired entries first, then evict least-recently-used to fit the cap.
+
+    Eviction is by last access, not insertion order: while a page is loading
+    its own tokens keep getting resolved (and therefore touched), so they stay
+    hot, whereas tokens from abandoned pages go cold and are the ones dropped.
+    FIFO eviction could evict a page's own tokens mid-load as each HTML
+    subresource minted newer ones, breaking the page's images.
+    """
     _maybe_drop_expired_unlocked()
     while len(_tokens) > MAX_ENTRIES:
-        oldest = next(iter(_tokens))
-        entry = _tokens.pop(oldest, None)
-        _remove_reverse_for(oldest, entry)
+        lru_token = min(_tokens, key=lambda t: _access_time(_tokens[t]))
+        entry = _tokens.pop(lru_token, None)
+        _remove_reverse_for(lru_token, entry)
 
 
 def create_tokens(urls) -> list:
@@ -240,9 +261,13 @@ def create_tokens(urls) -> list:
                     token = secrets.token_urlsafe(10)
                     while token in _tokens:
                         token = secrets.token_urlsafe(10)
-                    _tokens[token] = {'url': url, 'created': now}
+                    _tokens[token] = {'url': url, 'created': now,
+                                      'accessed': now}
                     _reverse[url] = token
                     changed = True
+                else:
+                    # A reused token is being used right now; keep it hot.
+                    entry['accessed'] = now
                 result.append(token)
 
             if changed:
@@ -281,6 +306,9 @@ def resolve_token(token: str):
                     entry = None
         if not isinstance(entry, dict):
             return None
+        # A successful resolve means the token is hot; refresh its access
+        # time so LRU eviction keeps loading pages' tokens and drops idle ones.
+        entry['accessed'] = time.time()
         url = entry.get('url')
         return url if isinstance(url, str) else None
 
