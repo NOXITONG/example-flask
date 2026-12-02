@@ -1,4 +1,5 @@
 import re
+import threading
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 import requests
@@ -12,14 +13,23 @@ from tokens import create_tokens, resolve_token
 
 proxy_bp = Blueprint('proxy', __name__)
 
-# One session shared by all threads: reuses TCP/TLS connections to the same
-# upstream instead of paying a fresh handshake for every proxied page.
-# This session is also used by api.py for favicon fetches.
-_session = requests.Session()
-_adapter = requests.adapters.HTTPAdapter(
+# Each thread gets its own Session so upstream Set-Cookie headers are never
+# shared across users. All sessions mount the same adapter, so the underlying
+# connection pool is still reused across threads (no repeated TCP/TLS
+# handshakes). api.py uses _get_session for favicon fetches too.
+_shared_adapter = requests.adapters.HTTPAdapter(
     pool_connections=20, pool_maxsize=20)
-_session.mount('http://', _adapter)
-_session.mount('https://', _adapter)
+_thread_local = threading.local()
+
+
+def _get_session():
+    session = getattr(_thread_local, 'session', None)
+    if session is None:
+        session = requests.Session()
+        session.mount('http://', _shared_adapter)
+        session.mount('https://', _shared_adapter)
+        _thread_local.session = session
+    return session
 
 CSS_RULE_RE = re.compile(
     r'@import\s+(?:url\()?["\'](?P<import_url>.*?)["\']\)?'
@@ -299,8 +309,9 @@ def _fetch_safe(url, request_headers, timeout):
     current = url
     for _ in range(_PROXY_REDIRECTS + 1):
         safeurl.assert_safe_url(current)
-        res = _session.get(url=current, headers=request_headers,
-                           timeout=timeout, allow_redirects=False, stream=True)
+        res = _get_session().get(url=current, headers=request_headers,
+                                 timeout=timeout, allow_redirects=False,
+                                 stream=True)
         location = res.headers.get('Location')
         if res.status_code in _REDIRECT_CODES and location:
             res.close()

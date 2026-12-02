@@ -119,7 +119,7 @@ favicon 与页面代理（`/url` 及兜底路由）的重定向都逐跳重新�
 ## 技术栈
 
 - Web 框架：Flask 3.1.3，通过 waitress 启动（单进程、16 线程，监听 `PORT` 环境变量，默认 8080）
-- 网络请求：requests（页面代理与 favicon 复用单例 Session + 连接池，免重复 TCP/TLS 握手）
+- 网络请求：requests（每个线程独立 Session，避免上游 Set-Cookie 在不同用户间串会话；各 Session 复用同一 HTTPAdapter 连接池，免重复 TCP/TLS 握手）
 - 页面解析：lxml（favicon 发现与代理 HTML 改写共用；BeautifulSoup 仅测试依赖）
 - 响应压缩：after_request 钩子对 ≥500B 的可压缩类型做 gzip（level 6，流式响应跳过）
 - 令牌映射：见上文「令牌机制」

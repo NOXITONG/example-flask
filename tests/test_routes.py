@@ -178,6 +178,14 @@ def test_favicon_fetch_closes_responses(client, monkeypatch):
     assert page.closed and icon.closed
 
 
+def test_favicon_empty_page_body_falls_back():
+    import routes.api as api_module
+
+    icon = api_module._find_icon_url('http://example.com/page', b'')
+
+    assert icon == 'http://example.com/favicon.ico'
+
+
 def test_favicon_fetch_closes_redirect_hops(client, monkeypatch):
     import routes.api as api_module
 

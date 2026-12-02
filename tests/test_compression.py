@@ -23,6 +23,15 @@ def test_index_is_gzipped_with_identity_before_gzip(client):
     assert 'NOX工具箱' in body
 
 
+def test_index_is_gzipped_with_nonzero_gzip_q_value(client):
+    response = client.get('/', headers={'Accept-Encoding': 'gzip;q=0.9'})
+
+    assert response.status_code == 200
+    assert response.headers['Content-Encoding'] == 'gzip'
+    body = gzip.decompress(response.get_data()).decode('utf-8')
+    assert 'NOX工具箱' in body
+
+
 def test_index_is_uncompressed_without_accept_encoding(client):
     response = client.get('/')
 

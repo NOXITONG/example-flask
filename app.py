@@ -1,6 +1,7 @@
 import gzip
 import logging
 import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -51,7 +52,8 @@ def _accepts_gzip():
             encoding, _, params = token.partition(';')
             encoding = encoding.strip()
             params = params.strip()
-            if encoding == 'gzip' and 'q=0' in params:
+            if encoding == 'gzip' and re.search(
+                    r'q=0(?:\.0+)?(?:\s|;|$)', params):
                 return False
             if encoding == 'gzip':
                 return True

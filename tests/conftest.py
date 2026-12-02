@@ -28,6 +28,27 @@ def _allow_unresolvable_test_hosts(monkeypatch):
     monkeypatch.setattr(safeurl, 'assert_safe_url', lenient)
 
 
+@pytest.fixture(autouse=True)
+def _deterministic_http_session(monkeypatch):
+    """Give the (single-threaded) test run one predictable Session.
+
+    Production builds a per-thread Session through ``_get_session()``; the
+    existing tests monkeypatch ``_session.get`` on the proxy/api modules. Route
+    both through the same object so those monkeypatches keep intercepting
+    every outbound request without editing every test individually.
+    """
+    import requests
+
+    import routes.api as api_module
+    import routes.proxy as proxy_module
+
+    session = requests.Session()
+    monkeypatch.setattr(proxy_module, '_session', session, raising=False)
+    monkeypatch.setattr(api_module, '_session', session, raising=False)
+    monkeypatch.setattr(proxy_module, '_get_session', lambda: session)
+    monkeypatch.setattr(api_module, '_get_session', lambda: session)
+
+
 @pytest.fixture
 def app():
     application = create_app()

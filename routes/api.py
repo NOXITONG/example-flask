@@ -7,6 +7,7 @@ from urllib.parse import urljoin, urlsplit
 import requests
 from flask import Blueprint, Response, current_app, jsonify, request
 from lxml import html as lxml_html
+from lxml.etree import LxmlError
 
 from config import headers
 import safeurl
@@ -14,9 +15,9 @@ from tokens import clear_tokens, create_token
 
 api_bp = Blueprint('api', __name__)
 
-# Reuse the global _session from proxy.py for favicon fetches.
-# This avoids duplicate Session/Adapter initialization.
-from routes.proxy import _session
+# Use the proxy's thread-local Session factory for favicon fetches too: the
+# connection pool is shared, but cookie jars stay isolated per thread.
+from routes.proxy import _get_session
 
 FAVICON_TTL = 86400
 FAVICON_MAX_ENTRIES = 512
@@ -102,9 +103,9 @@ def _fetch(url, request_headers):
     current = url
     for _ in range(FAVICON_REDIRECTS + 1):
         safeurl.assert_safe_url(current)
-        res = _session.get(current, headers=request_headers,
-                           timeout=FAVICON_TIMEOUT,
-                           allow_redirects=False, stream=True)
+        res = _get_session().get(current, headers=request_headers,
+                                 timeout=FAVICON_TIMEOUT,
+                                 allow_redirects=False, stream=True)
         location = res.headers.get('Location')
         if res.status_code in _REDIRECT_CODES and location:
             res.close()
@@ -154,7 +155,7 @@ def _find_icon_url(page_url, body):
     """Return the first safe absolute icon URL declared by the page."""
     try:
         doc = _parse_icon_page(body)
-    except ValueError:
+    except (ValueError, LxmlError):
         return urljoin(page_url, '/favicon.ico')
     for link in doc.iter('link'):
         rel = (link.get('rel') or '').lower().split()
