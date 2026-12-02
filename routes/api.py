@@ -120,9 +120,9 @@ def _find_icon_url(page_url, body):
     except ValueError:
         return urljoin(page_url, '/favicon.ico')
     for link in doc.iter('link'):
-        rel = ' '.join((link.get('rel') or '').lower().split())
+        rel = (link.get('rel') or '').lower().split()
         href = (link.get('href') or '').strip()
-        if not href or 'icon' not in rel.split():
+        if not href or 'icon' not in rel:
             continue
         absolute = urljoin(page_url, href)
         if not _normalize_url(absolute):

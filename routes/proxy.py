@@ -28,6 +28,9 @@ DOCTYPE_RE = re.compile(rb'<\s*!doctype\b', re.IGNORECASE)
 NO_CACHE_RE = re.compile(r'\b(?:no-cache|no-store)\b', re.IGNORECASE)
 HTML_TYPES = ('text/html', 'application/xhtml+xml')
 LINK_ATTRS = ('href', 'src', 'action')
+# Elements without any of these attributes can never contribute a URL, so
+# the collection pass skips them without touching their attribute dict.
+URL_ATTRS = frozenset(LINK_ATTRS) | {'srcset'}
 MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB cap on proxied HTML pages
 MAX_BINARY_BYTES = 10 * 1024 * 1024  # 10 MB cap on non-HTML responses
 
@@ -79,27 +82,27 @@ def _css_match_url(match):
     return match.group('url_url')
 
 
-def _collect_css_match(match, base_url, scheme, collected):
+def _collect_css_match(match, base_url, scheme, resolved):
     """First pass: collect URLs without changing the CSS text.
 
     One alternation regex covers both url(...) and @import, so a stylesheet
-    is scanned once instead of four times.
+    is scanned once instead of four times.  The resolved absolute URL is
+    remembered so the rewrite pass never re-resolves the same value.
     """
     value = _css_match_url(match)
     if value:
         absolute = _absolute_url(value.strip(), base_url, scheme)
-        if absolute is not None:
-            collected.append(absolute)
+        resolved[value.strip()] = absolute
     return match.group(0)
 
 
-def _rewrite_css_match(match, base_url, scheme, token_map):
+def _rewrite_css_match(match, base_url, scheme, token_map, resolved):
     """Second pass: replace url(...) and @import values via the token map."""
     raw = match.group(0)
     value = _css_match_url(match)
     if not value:
         return raw
-    absolute = _absolute_url(value.strip(), base_url, scheme)
+    absolute = resolved.get(value.strip())
     if absolute is None:
         return raw
     if match.group('import_url') is not None:
@@ -137,6 +140,8 @@ def _collect_html_urls(doc, base_url, scheme, collected,
                        link_targets, srcset_targets):
     """First pass: resolve every URL once and remember where it belongs."""
     for element in doc.iter('*'):
+        if not (set(element.attrib) & URL_ATTRS):
+            continue
         for attr in LINK_ATTRS:
             value = element.get(attr)
             if not value:
@@ -269,15 +274,17 @@ def fetch_and_rewrite(target_url, token=None):
                                        errors="replace")
                 base_url = res.url
                 scheme = urlsplit(base_url).scheme
-                collected = []
+                resolved = {}
                 # finditer collects URLs without re.sub rebuilding the
-                # unchanged stylesheet text a second time.
+                # unchanged stylesheet text a second time; the resolved
+                # values are reused by the rewrite pass below.
                 for match in CSS_RULE_RE.finditer(css_text):
-                    _collect_css_match(match, base_url, scheme, collected)
+                    _collect_css_match(match, base_url, scheme, resolved)
+                collected = [v for v in resolved.values() if v is not None]
                 token_map = _token_map(collected)
                 css_text = CSS_RULE_RE.sub(
                     lambda m: _rewrite_css_match(m, base_url, scheme,
-                                                  token_map),
+                                                  token_map, resolved),
                     css_text,
                 )
             except Exception:
@@ -359,7 +366,7 @@ def url():
 
 def _token_from_referer(referer):
     """Extract a proxy token from a (possibly relative) Referer value."""
-    if not referer:
+    if not referer or 't=' not in referer:
         return None
     return parse_qs(urlsplit(referer).query).get('t', [None])[0]
 
