@@ -15,9 +15,9 @@
 | `/api/tokens/clear` | POST | 清空全部令牌（导航页按钮触发），返回 `{"cleared": <条数>}` |
 | `/api/favicon` | GET | 站点图标接口。传入明文 `url`，抓取站点图标并返回图片（一天缓存），失败回退 SVG 字母图标 |
 | `/healthz` | GET | 健康检查。返回 `{"status": "ok"}`，不访问网络或数据库 |
-| `/url` | GET | 网页代理。`t=<token>` 解析出真实地址后服务端抓取页面，改写全部链接后返回 |
+| `/url` | GET / POST | 网页代理。`t=<token>` 解析出真实地址后服务端抓取页面，改写全部链接后返回；POST 表单提交会以 POST 转发到上游（含 body 与 Content-Type） |
 | `/cmd` | GET | 进程列表。`t=<token>` 仅作访问凭据校验，返回本机 `ps -ef` 的输出（默认关闭，需环境变量开启） |
-| `/<path>` | GET | SPA 子资源兜底路由。按 Cookie/Referer 中的令牌转发到同一上游 |
+| `/<path>` | GET / POST | SPA 子资源兜底路由。按 Cookie/Referer 中的令牌转发到同一上游，POST 同样透传 body 与 Content-Type |
 
 ### 导航页链接的导入与导出
 
@@ -100,6 +100,8 @@ flowchart TD
     I -->|未声明| L[边读边限流<br/>超 10MB 拒绝]
 ```
 
+- POST 表单：`action` 与其它链接一样被改写为 `/url?t=<token>`，表单提交以 POST 转发到上游，body 与 Content-Type 一并带上；逐跳重定向遵循浏览器语义——301/302/303 转为 GET 并丢弃 body 与 Content-Type，307/308 保持 POST 且 body 不变
+- 已知限制：**登录态 cookie 不双向转发**。上游的 `Set-Cookie` 不会写给浏览器，浏览器的 cookie 也不会带给上游（代理只写自己的 `nox_upstream` 令牌 Cookie），因此依赖会话登录的页面可能无法完成登录流程
 - `srcset` 中以 `data:` 开头（大小写不敏感）的候选（如 base64 懒加载占位图）原样保留，不改写也不铸令牌，避免其自带逗号被切碎后把 payload 当相对 URL 改写；descriptor（`1x`/`2x`/`320w`）解析不变
 - 流式读取（HTML、CSS、未声明 Content-Length 的二进制）中途异常时，响应对象统一在 `finally` 中关闭，避免连接池泄漏；异常走统一错误页 `无法访问目标站点`（502），不再冒泡成裸 500
 - HTML 页面写入 `nox_upstream` Cookie（1 天，SameSite=Lax，HttpOnly），供 JS 发起的子资源定位上游
@@ -138,7 +140,7 @@ errors.py         统一错误页（400/403/404/500/502/504）
 routes/           main（导航页）、api（令牌/favicon/健康检查）、
                   proxy（页面代理与 SPA 兜底）、cmd（进程列表查看）
 templates/        index.html（导航页）、error.html（错误页）
-tests/            pytest 用例（118 个）
+tests/            pytest 用例（120 个）
 requirements.txt  运行时依赖
 requirements-dev.txt  测试依赖（pytest、beautifulsoup4）
 Procfile          进程启动配置

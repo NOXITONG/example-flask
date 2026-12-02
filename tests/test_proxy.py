@@ -801,3 +801,85 @@ def test_proxy_meta_refresh_preserves_quotes_and_ignores_other_meta(
 
     description = soup.find('meta', attrs={'name': 'description'})
     assert description['content'] == '0;url=/keep'
+
+
+def test_proxy_post_forwards_body_content_type_and_rewrites_action(
+        client, monkeypatch):
+    calls = []
+
+    def fake_post(url=None, **kwargs):
+        calls.append({'url': url, **kwargs})
+        return FakeResponse(HTML.encode('utf-8'), PAGE_URL, 200)
+
+    monkeypatch.setattr(proxy_module._session, 'post', fake_post)
+
+    response = client.post(
+        _proxy_url(), data=b'msg=hello',
+        content_type='application/x-www-form-urlencoded')
+
+    assert response.status_code == 200
+    assert len(calls) == 1
+    assert calls[0]['url'] == TARGET
+    assert calls[0]['data'] == b'msg=hello'
+    assert calls[0]['headers']['Content-Type'] == \
+        'application/x-www-form-urlencoded'
+    assert calls[0]['timeout'] == REQUEST_TIMEOUT
+    assert calls[0]['allow_redirects'] is False
+    assert calls[0]['stream'] is True
+
+    # The rewritten form still submits to our /url endpoint, not upstream.
+    soup = BeautifulSoup(response.get_data(as_text=True), 'html.parser')
+    action = soup.find('form')['action']
+    assert action.startswith('/url?t=')
+    assert _resolve_from(action) == 'https://example.org/submit'
+
+
+def test_proxy_post_redirect_semantics(client, monkeypatch):
+    final = FakeResponse(b'<html><body>ok</body></html>',
+                         'https://example.org/final', 200)
+    for code, expected_method in ((302, 'GET'), (303, 'GET'),
+                                  (307, 'POST'), (308, 'POST')):
+        get_calls = []
+        post_calls = []
+        redirect = FakeResponse(b'', TARGET, code,
+                                headers={'Location': '/final'})
+
+        def fake_get(url=None, **kwargs):
+            get_calls.append({'url': url, **kwargs})
+            return final
+
+        def fake_post(url=None, **kwargs):
+            post_calls.append({'url': url, **kwargs})
+            return redirect if len(post_calls) == 1 else final
+
+        monkeypatch.setattr(proxy_module._session, 'get', fake_get)
+        monkeypatch.setattr(proxy_module._session, 'post', fake_post)
+
+        response = client.post(
+            _proxy_url(), data=b'msg=hello',
+            content_type='application/x-www-form-urlencoded')
+
+        assert response.status_code == 200
+        assert post_calls[0]['url'] == TARGET
+        assert post_calls[0]['data'] == b'msg=hello'
+        if expected_method == 'GET':
+            assert len(post_calls) == 1
+            assert len(get_calls) == 1
+            assert get_calls[0]['url'] == 'https://example.org/final'
+            assert 'data' not in get_calls[0]
+            assert 'Content-Type' not in get_calls[0]['headers']
+        else:
+            assert not get_calls
+            assert len(post_calls) == 2
+            assert post_calls[1]['url'] == 'https://example.org/final'
+            assert post_calls[1]['data'] == b'msg=hello'
+
+    # POST redirects are revalidated for SSRF on every hop, just like GET.
+    def unsafe_post(url=None, **kwargs):
+        return FakeResponse(b'', TARGET, 302,
+                            headers={'Location': 'http://127.0.0.1/admin'})
+
+    monkeypatch.setattr(proxy_module._session, 'post', unsafe_post)
+    response = client.post(_proxy_url(), data=b'msg=hello',
+                           content_type='application/x-www-form-urlencoded')
+    assert response.status_code == 403

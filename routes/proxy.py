@@ -312,7 +312,7 @@ def _stream_binary(res, content_type, cache_control):
                              "X-Content-Type-Options": "nosniff"})
 
 
-def _fetch_safe(url, request_headers, timeout):
+def _fetch_safe(url, request_headers, timeout, method='GET', data=None):
     """Fetch with manual redirects so every hop is revalidated against SSRF.
 
     requests' default ``allow_redirects=True`` would follow a 302 straight
@@ -320,27 +320,45 @@ def _fetch_safe(url, request_headers, timeout):
     hop is checked here instead, and the validated final URL is returned
     separately: ``res.url`` may point at an internal redirect target and
     must never be used as the base for rewritten links.
+
+    POST bodies follow browser redirect semantics: 301/302/303 switch to a
+    bodyless GET, while 307/308 repeat the POST with the same body.
     """
     current = url
+    cur_method = method
+    cur_data = data
     for _ in range(_PROXY_REDIRECTS + 1):
         safeurl.assert_safe_url(current)
-        res = _get_session().get(url=current, headers=request_headers,
-                                 timeout=timeout, allow_redirects=False,
-                                 stream=True)
+        if cur_method == 'POST':
+            res = _get_session().post(url=current, headers=request_headers,
+                                      timeout=timeout, data=cur_data,
+                                      allow_redirects=False, stream=True)
+        else:
+            res = _get_session().get(url=current, headers=request_headers,
+                                     timeout=timeout, allow_redirects=False,
+                                     stream=True)
         location = res.headers.get('Location')
         if res.status_code in _REDIRECT_CODES and location:
             res.close()
             current = urljoin(current, location)
+            if res.status_code in (301, 302, 303):
+                cur_method = 'GET'
+                cur_data = None
+                # Copy first: request_headers may be the module-level dict.
+                request_headers = dict(request_headers)
+                request_headers.pop('Content-Type', None)
             continue
         return res, current
     raise ValueError('too many redirects')
 
 
-def fetch_and_rewrite(target_url, token=None):
+def fetch_and_rewrite(target_url, token=None, method='GET', body=None,
+                      content_type=None):
     """Fetch *target_url* and return it with the proxy's rewriting policy.
 
     Shared by ``/url`` and the SPA asset catch-all so CSS, HTML and binary
-    responses are handled identically on both paths.
+    responses are handled identically on both paths.  POST requests carry
+    the client's body and Content-Type upstream.
     """
     try:
         safeurl.assert_safe_url(target_url)
@@ -349,8 +367,15 @@ def fetch_and_rewrite(target_url, token=None):
                                   target_url, exc)
         return render_error('目标地址不允许访问', 403)
 
+    request_headers = headers
+    if method == 'POST':
+        request_headers = dict(headers)
+        if content_type:
+            request_headers['Content-Type'] = content_type
+
     try:
-        res, final_url = _fetch_safe(target_url, headers, REQUEST_TIMEOUT)
+        res, final_url = _fetch_safe(target_url, request_headers,
+                                     REQUEST_TIMEOUT, method=method, data=body)
     except ValueError as exc:
         current_app.logger.warning('blocked unsafe proxy redirect %s: %s',
                                   target_url, exc)
@@ -474,7 +499,7 @@ def fetch_and_rewrite(target_url, token=None):
     return response
 
 
-@proxy_bp.route('/url')
+@proxy_bp.route('/url', methods=['GET', 'POST'])
 def url():
     # Old-format links carried the payload in ?url=... (AES) or ?cmd=...;
     # tokens now live in ?t=. Never try to decrypt or execute those.
@@ -499,6 +524,10 @@ def url():
     if query:
         target = f'{target}{"&" if "?" in target else "?"}{query}'
 
+    if request.method == 'POST':
+        return fetch_and_rewrite(target, token=t, method='POST',
+                                 body=request.get_data(),
+                                 content_type=request.headers.get('Content-Type'))
     return fetch_and_rewrite(target, token=t)
 
 
@@ -530,7 +559,7 @@ def _asset_token_candidates():
     )
 
 
-@proxy_bp.route('/<path:asset_path>')
+@proxy_bp.route('/<path:asset_path>', methods=['GET', 'POST'])
 def asset(asset_path):
     """Proxy root-relative SPA subresources that JS loads directly.
 
@@ -568,4 +597,8 @@ def asset(asset_path):
     )
     if query:
         upstream = f'{upstream}?{query}'
+    if request.method == 'POST':
+        return fetch_and_rewrite(upstream, token=token, method='POST',
+                                 body=request.get_data(),
+                                 content_type=request.headers.get('Content-Type'))
     return fetch_and_rewrite(upstream, token=token)
