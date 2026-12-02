@@ -28,9 +28,6 @@ DOCTYPE_RE = re.compile(rb'<\s*!doctype\b', re.IGNORECASE)
 NO_CACHE_RE = re.compile(r'\b(?:no-cache|no-store)\b', re.IGNORECASE)
 HTML_TYPES = ('text/html', 'application/xhtml+xml')
 LINK_ATTRS = ('href', 'src', 'action')
-# Elements without any of these attributes can never contribute a URL, so
-# the collection pass skips them without touching their attribute dict.
-URL_ATTRS = frozenset(LINK_ATTRS) | {'srcset'}
 MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB cap on proxied HTML pages
 MAX_BINARY_BYTES = 10 * 1024 * 1024  # 10 MB cap on non-HTML responses
 
@@ -54,6 +51,10 @@ def _absolute_url(value, base_url, scheme):
         return None
     if value.startswith('//'):
         value = f'{scheme}:{value}'
+    # Already-absolute http(s) URLs pass through urljoin unchanged, so
+    # return them directly and skip the parse entirely.
+    if value.startswith('http://') or value.startswith('https://'):
+        return value
     absolute = urljoin(base_url, value)
     if urlsplit(absolute).scheme not in ('http', 'https'):
         return None
@@ -140,7 +141,10 @@ def _collect_html_urls(doc, base_url, scheme, collected,
                        link_targets, srcset_targets):
     """First pass: resolve every URL once and remember where it belongs."""
     for element in doc.iter('*'):
-        if not (set(element.attrib) & URL_ATTRS):
+        # Short-circuit attribute lookup instead of building sets: most
+        # elements carry none of these attributes at all.
+        if not (element.get('href') or element.get('src')
+                or element.get('action') or element.get('srcset')):
             continue
         # ES module scripts resolve their internal relative imports
         # (import("./chunk.js")) against their own URL, so rewriting src
@@ -328,7 +332,9 @@ def fetch_and_rewrite(target_url, token=None):
         srcset_targets = []
         _collect_html_urls(doc, res.url, scheme, collected,
                            link_targets, srcset_targets)
-        token_map = _token_map(collected)
+        # Dedupe before minting: repeated URLs (common on real pages)
+        # would otherwise cost a reverse-index lookup per duplicate.
+        token_map = _token_map(dict.fromkeys(collected))
 
         # Second pass: apply the replacements using the pre-built mapping.
         _rewrite_html_urls(link_targets, srcset_targets, token_map)
