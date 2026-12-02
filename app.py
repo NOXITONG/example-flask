@@ -12,6 +12,20 @@ from routes.cmd import cmd_bp
 from routes.main import main_bp
 from routes.proxy import proxy_bp
 
+
+def _setup_logging(app):
+    """Configure logging to stdout so platform log collectors can capture it."""
+    if not app.logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setLevel(logging.INFO)
+        formatter = logging.Formatter(
+            '%(asctime)s %(levelname)s: %(message)s [in %(pathname)s:%(lineno)d]'
+        )
+        handler.setFormatter(formatter)
+        app.logger.addHandler(handler)
+        app.logger.setLevel(logging.INFO)
+        app.logger.propagate = False
+
 COMPRESSIBLE_MIMETYPES = frozenset({
     'text/html', 'text/css', 'text/plain',
     'application/javascript', 'text/javascript',
@@ -25,13 +39,24 @@ def _accepts_gzip():
     # Most clients do not send gzip at all; skip the split work entirely.
     if 'gzip' not in header:
         return False
+    # Quick reject: if gzip is followed by q=0, it's explicitly disabled.
+    if ', gzip;q=0' in header or header.endswith(';q=0'):
+        return False
+    # More precise: parse tokens and check for q=0 on gzip specifically.
     for token in header.split(','):
-        encoding, _, params = token.strip().partition(';')
-        if encoding.strip() != 'gzip':
+        token = token.strip()
+        if not token:
             continue
-        if any(param.strip() == 'q=0' for param in params.split(';')):
-            continue
-        return True
+        if ';' in token:
+            encoding, _, params = token.partition(';')
+            encoding = encoding.strip()
+            params = params.strip()
+            if encoding == 'gzip' and 'q=0' in params:
+                return False
+            if encoding == 'gzip':
+                return True
+        elif token == 'gzip':
+            return True
     return False
 
 
@@ -68,8 +93,12 @@ def create_app():
     # (e.g. Railway) classify those lines as errors. Silence them so the
     # runtime log stays clean.
     logging.getLogger('waitress').setLevel(logging.WARNING)
-    app.config["START_TIME"] = datetime.now(
-        timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+    # Use UTC for the start time, then format in the desired timezone.
+    # Use a fixed UTC+8 timezone for the start time display.
+    app.config["START_TIME"] = datetime.now(timezone.utc).astimezone(
+        timezone(timedelta(hours=8))
+    ).strftime("%Y-%m-%d %H:%M:%S")
+    _setup_logging(app)
     app.config['MAX_CONTENT_LENGTH'] = 64 * 1024  # 64 KB JSON body cap
     app.json.ensure_ascii = False
     # Signs the session cookie that remembers the index-page unlock; a random

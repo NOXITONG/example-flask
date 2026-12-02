@@ -19,11 +19,14 @@ try:
 except (ValueError, AttributeError):
     REQUEST_TIMEOUT = (5, 15)
 
+# User-Agent for outbound requests. Override with NOX_USER_AGENT.
+_USER_AGENT = os.environ.get(
+    'NOX_USER_AGENT',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) rv:89.0 '
+    'Gecko/20100101 Firefox/89.0')
+
 headers = {
-    "User-Agent": os.environ.get(
-        'NOX_USER_AGENT',
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) rv:89.0 '
-        'Gecko/20100101 Firefox/89.0'),
+    "User-Agent": _USER_AGENT,
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,"
               "image/webp,*/*;q=0.8",
     "Accept-Language": "zh-CN",
