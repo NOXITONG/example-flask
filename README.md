@@ -14,14 +14,14 @@
 - `/cmd`：远程命令执行接口。接收 `t=<token>` 参数，解析出命令后在本机执行，并返回进程列表。令牌无效或已过期返回 400。
 - `/<path>`：SPA 子资源兜底路由。未被上述精确路由匹配的路径（如 SPA 直接请求的 `/_next/static/...`、`/api/v1/...`）会按 Cookie 或 Referer 中的 `t=` 令牌，转发到同一上游站点的根路径；没有有效令牌或上游不安全时返回统一 404/403 页面。
 
-代理 HTML 时会写入 `nox_upstream` Cookie（1 天，SameSite=Lax，HttpOnly）。所有出站请求（`/url`、兜底路由、favicon）都经过同一套 SSRF 防护：仅允许 http/https，且主机名解析结果不得落在环回、私网或云元数据地址段。代理请求复用同一个 `requests.Session`，对同一上游免重复 TCP/TLS 握手。旧格式链接（`?url=U2FsdGVkX1...` 或 `?cmd=...`）现在返回 400 提示，请从工具箱重新打开。
+代理 HTML 时会写入 `nox_upstream` Cookie（1 天，SameSite=Lax，HttpOnly）。所有出站请求（`/url`、兜底路由、favicon）都经过同一套 SSRF 防护：仅允许 http/https，且主机名解析结果不得落在环回、私网或云元数据地址段。代理请求复用同一个 `requests.Session`，对同一上游免重复 TCP/TLS 握手。非 HTML 资源（JS/CSS/图片等）原样透传：上游声明了 `Content-Length` 且未超上限时按块流式转发，不整包缓冲；声明长度超限直接拒绝（502），未声明长度则边读边限流（HTML 上限 5MB，其他 10MB）。favicon 与代理的流式响应读取完毕（或重定向跳过后）都会关闭，连接归还连接池复用。旧格式链接（`?url=U2FsdGVkX1...` 或 `?cmd=...`）现在返回 400 提示，请从工具箱重新打开。
 
 ## 技术栈
 
 - Web 框架：Flask 3.1.3，通过 waitress 启动（单进程、16 线程，监听 `PORT` 环境变量，默认 8080）
 - 网络请求：requests（页面代理复用单例 Session）
-- 页面解析：BeautifulSoup（favicon）、lxml（代理 HTML 改写）
-- 令牌映射：服务端随机令牌（`secrets.token_urlsafe`），映射持久化到 `tokens.json`；最多 5000 条、FIFO 淘汰，超过 30 天的条目按需清理
+- 页面解析：lxml（favicon 发现与代理 HTML 改写共用，BeautifulSoup 仅测试依赖）
+- 令牌映射：服务端随机令牌（`secrets.token_urlsafe`），映射持久化到 `tokens.json`（紧凑 JSON 分隔符，文件更小）；最多 5000 条、FIFO 淘汰，超过 30 天的条目按需清理；文件 stat 签名未变时跳过整文件重解析
 - SSRF 防护：`safeurl.assert_safe_url` 统一校验所有出站 URL
 
 ## 目录结构
