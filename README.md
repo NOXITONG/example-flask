@@ -1,6 +1,6 @@
 # example-flask
 
-一个基于 Flask 的轻量 Web 服务，提供网页链接代理与远程命令执行功能。
+一个基于 Flask 的轻量 Web 服务，提供网页链接代理与远程进程列表查看功能。
 
 核心思路：**服务端持有「令牌 → 真实地址」的映射，浏览器只看到指向本服务的中转链接**。页面中所有链接被改写为 `/url?t=<token>`，点击后由服务端代抓上游页面并改写，形成闭环——上游地址对导航页之外完全不可见。
 
@@ -136,7 +136,7 @@ tokens.py         服务端令牌映射（生成、解析、持久化）
 config.py         版本号与请求超时等常量（支持环境变量覆盖）
 errors.py         统一错误页（400/403/404/500/502/504）
 routes/           main（导航页）、api（令牌/favicon/健康检查）、
-                  proxy（页面代理与 SPA 兜底）、cmd（远程命令）
+                  proxy（页面代理与 SPA 兜底）、cmd（进程列表查看）
 templates/        index.html（导航页）、error.html（错误页）
 tests/            pytest 用例（118 个）
 requirements.txt  运行时依赖
