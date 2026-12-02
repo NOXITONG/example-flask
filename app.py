@@ -1,4 +1,5 @@
 import gzip
+import logging
 from datetime import datetime, timedelta, timezone
 
 from flask import Flask, request
@@ -58,6 +59,10 @@ def _security_headers(response):
 
 def create_app():
     app = Flask(__name__)
+    # waitress logs "Serving on ..." at INFO level; some log collectors
+    # (e.g. Railway) classify those lines as errors. Silence them so the
+    # runtime log stays clean.
+    logging.getLogger('waitress').setLevel(logging.WARNING)
     app.config["START_TIME"] = datetime.now(
         timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
     app.config['MAX_CONTENT_LENGTH'] = 64 * 1024  # 64 KB JSON body cap

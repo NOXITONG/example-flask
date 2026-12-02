@@ -145,6 +145,8 @@ waitress-serve --listen=*:${PORT:-8080} --threads=16 app:app
 
 waitress 以**单进程 + 线程池**方式运行，没有 gunicorn 的控制 socket，也不会在只读文件系统上创建 `/root/.gunicorn/gunicorn.ctl`；无需多 worker 配置。端口完全由 `PORT` 决定，不设置时回退到 8080。
 
+应用启动时把 `waitress` logger 设为 WARNING 级别：waitress 会在启动时以 INFO 级别打印 `Serving on http://0.0.0.0:<port>`，部分日志平台（如 Railway）会把这类 INFO 行标记为 error，静默后运行日志保持干净。
+
 令牌映射默认保存在**第一个可写的候选目录**下的 `tokens.json`（已加入 `.gitignore`，不会提交）。候选顺序为：仓库目录 → `/app/.cache` → `/tmp`，启动时以真实写文件测试探测，以适配 Hostless 的只读根文件系统。可通过环境变量 `NOX_TOKEN_STORE` 强制指定路径，跳过探测，例如：
 
 ```bash
