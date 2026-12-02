@@ -39,11 +39,8 @@ def _accepts_gzip():
     # Most clients do not send gzip at all; skip the split work entirely.
     if 'gzip' not in header:
         return False
-    # Quick reject: if gzip is followed by q=0, it's explicitly disabled.
-    if ', gzip;q=0' in header or header.endswith(';q=0'):
-        return False
     # More precise: parse tokens and check for q=0 on gzip specifically.
-    # Use a simple loop without partition to reduce function call overhead.
+    # Use a simple loop to find the gzip token and inspect its parameters.
     for token in header.split(','):
         token = token.strip()
         if not token:
@@ -51,7 +48,7 @@ def _accepts_gzip():
         if token == 'gzip':
             return True
         if ';' in token:
-            encoding, _, params = token.split(';', 1)
+            encoding, _, params = token.partition(';')
             encoding = encoding.strip()
             params = params.strip()
             if encoding == 'gzip' and 'q=0' in params:
@@ -82,7 +79,7 @@ def _gzip_response(response):
 
 
 def _security_headers(response):
-    response.headers.setdefault('X-Frame-Options', 'DENY')
+    response.headers.setdefault('X-Frame-Options', 'SAMEORIGIN')
     response.headers.setdefault('Strict-Transport-Security',
                                 'max-age=31536000; includeSubDomains')
     return response

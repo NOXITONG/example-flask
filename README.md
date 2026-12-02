@@ -95,7 +95,7 @@ flowchart TD
 - HTML 页面写入 `nox_upstream` Cookie（1 天，SameSite=Lax，HttpOnly），供 JS 发起的子资源定位上游
 - `<meta http-equiv="refresh">` 的跳转 URL 会被改写：保留秒数、分号、空格与引号风格，防止自动跳转暴露上游地址并绕过代理；`<object data>` / `<video poster>` 资源属性同样纳入改写，避免指向代理域名下的错误路径
 - `<script src>` 不改写：ES 模块脚本（如 GitHub 渲染 Mermaid 图所用的 `type="module"`）会按自身 URL 解析内部相对导入，改写 src 会断掉整张模块图、客户端渲染永远不执行。根路径脚本仍会落到兜底路由、由 Cookie 定位上游；绝对路径脚本直接从上游加载
-- 兜底路由按优先级取令牌：Cookie → Referer 中的 `t=` → `X-Nox-Upstream-Token` 头 → 查询串 `t=`，并在转发前剥掉 `t=` 防止泄漏给上游
+- 兜底路由按优先级取令牌：Referer 中的 `t=` → `X-Nox-Upstream-Token` 头 → Cookie → 查询串 `t=`（Referer 优先避免多标签共享 Cookie 时串站），并在转发前剥掉 `t=` 防止泄漏给上游
 - 旧格式链接（`?url=U2FsdGVkX1...` AES 书签、`?cmd=...`）一律返回 400 提示重新打开，不再解密执行
 
 ## SSRF 防护

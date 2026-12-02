@@ -38,7 +38,7 @@ def test_index_has_no_cache_header(client):
 def test_index_has_security_headers(client):
     response = client.get('/')
     assert response.status_code == 200
-    assert response.headers.get('X-Frame-Options') == 'DENY'
+    assert response.headers.get('X-Frame-Options') == 'SAMEORIGIN'
     assert 'Strict-Transport-Security' in response.headers
 
 

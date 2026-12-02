@@ -326,6 +326,8 @@ def resolve_token(token: str):
                 _maybe_drop_expired_unlocked()
                 entry = _tokens.get(token)
                 if entry is not None and _is_expired(entry):
+                    _tokens.pop(token, None)
+                    _remove_reverse_for(token, entry)
                     entry = None
         if not isinstance(entry, dict):
             return None

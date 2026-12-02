@@ -422,6 +422,14 @@ def url():
 
     if not urlsplit(target).scheme:
         target = f'http://{target}'
+    # GET forms put their fields in the query string; forward them upstream.
+    # ``t`` is the proxy's token parameter, not an upstream query parameter.
+    query = '&'.join(
+        part for part in request.query_string.decode('latin-1').split('&')
+        if part.split('=', 1)[0] != 't'
+    )
+    if query:
+        target = f'{target}{"&" if "?" in target else "?"}{query}'
 
     return fetch_and_rewrite(target, token=t)
 
@@ -436,18 +444,20 @@ def _token_from_referer(referer):
 def _asset_token_candidates():
     """Token sources for JS-initiated subresources, strongest signal first.
 
-    The cookie is set on rewritten HTML responses and same-origin fetch/XHR
-    sends it by default.  A fetch made with credentials omitted still has a
-    Referer (possibly origin-only) or can carry ``t`` in the query string or
-    a header it read from the page.  All of them point at an existing token;
-    no global "current upstream" is needed (that would race between users).
+    A same-origin request carries its own ``?t=`` in the Referer, so that is
+    the most specific signal and is checked before the global cookie: the
+    cookie is shared by every proxied tab and would otherwise send resources
+    to the wrong upstream when several sites are open at once.  If the
+    Referer is missing, the cookie (or a header/query token) still applies.
+    All of them point at an existing token; no global "current upstream" is
+    needed (that would race between users).
     """
     # Direct tuple construction is already efficient; no need for further
     # optimization here. The tuple is small (4 elements) and short-lived.
     return (
-        request.cookies.get(NOX_COOKIE),
         _token_from_referer(request.headers.get('Referer')),
         request.headers.get(NOX_TOKEN_HEADER),
+        request.cookies.get(NOX_COOKIE),
         request.args.get('t'),
     )
 

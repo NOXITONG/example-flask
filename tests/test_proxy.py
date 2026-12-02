@@ -106,6 +106,14 @@ def test_proxy_rewrites_links(client, get_calls):
     ]
 
 
+def test_proxy_url_merges_query_params(client, get_calls):
+    response = client.get(_proxy_url() + '&q=hello')
+
+    assert response.status_code == 200
+    assert len(get_calls) == 1
+    assert '?q=hello' in get_calls[0]['url'] or '&q=hello' in get_calls[0]['url']
+
+
 def test_proxy_css_rewrites_url_and_keeps_css_mimetype(client, monkeypatch):
     css = b'body{background:url(/img/bg.png)}'
     _fake_get(monkeypatch, FakeResponse(
@@ -666,7 +674,7 @@ def test_proxy_response_has_security_headers(client, monkeypatch):
         b'<html><body><a href="/x">x</a></body></html>', PAGE_URL))
     response = client.get(_proxy_url())
     assert response.status_code == 200
-    assert response.headers.get('X-Frame-Options') == 'DENY'
+    assert response.headers.get('X-Frame-Options') == 'SAMEORIGIN'
     assert 'Strict-Transport-Security' in response.headers
 
 
