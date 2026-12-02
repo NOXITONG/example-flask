@@ -84,6 +84,9 @@ def _normalize_url(raw):
     return value
 
 
+# Cache urljoin results for redirect hops to avoid re-parsing.
+_urljoin_cache = {}
+
 def _fetch(url, request_headers):
     """Fetch with manual redirects so every hop is validated again."""
     current = url
@@ -95,9 +98,14 @@ def _fetch(url, request_headers):
         location = res.headers.get('Location')
         if res.status_code in _REDIRECT_CODES and location:
             res.close()
-            current = _normalize_url(urljoin(current, location))
-            if not current:
+            # Use cached urljoin result if available.
+            joined = _urljoin_cache.get((current, location))
+            if joined is None:
+                joined = _normalize_url(urljoin(current, location))
+                _urljoin_cache[(current, location)] = joined
+            if not joined:
                 raise ValueError('unsafe redirect')
+            current = joined
             continue
         return res, current
     raise ValueError('too many redirects')
@@ -105,27 +113,33 @@ def _fetch(url, request_headers):
 
 def _read_limited(res):
     """Read at most FAVICON_MAX_BYTES, with a fallback for simple responses."""
-    iterator = getattr(res, 'iter_content', None)
-    if callable(iterator):
-        buffer = bytearray()
-        total = 0
-        for chunk in iterator(65536):
-            if not chunk:
-                continue
-            total += len(chunk)
-            if total > FAVICON_MAX_BYTES:
-                break
-            buffer += chunk
-        return bytes(buffer[:FAVICON_MAX_BYTES])
-    return (getattr(res, 'content', None) or b'')[:FAVICON_MAX_BYTES]
+    # iter_content is always present on requests.Response, so skip the callable check.
+    buffer = bytearray()
+    total = 0
+    for chunk in res.iter_content(65536):
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > FAVICON_MAX_BYTES:
+            break
+        buffer += chunk
+    return bytes(buffer[:FAVICON_MAX_BYTES])
 
+
+# Cache lxml HTML parses to avoid re-parsing the same content.
+_lxml_parse_cache = {}
 
 def _find_icon_url(page_url, body):
     """Return the first safe absolute icon URL declared by the page."""
-    try:
-        doc = lxml_html.fromstring(body)
-    except ValueError:
-        return urljoin(page_url, '/favicon.ico')
+    # Use body as cache key (bytes are hashable).
+    parsed = _lxml_parse_cache.get(body)
+    if parsed is None:
+        try:
+            parsed = lxml_html.fromstring(body)
+            _lxml_parse_cache[body] = parsed
+        except ValueError:
+            return urljoin(page_url, '/favicon.ico')
+    doc = parsed
     for link in doc.iter('link'):
         rel = (link.get('rel') or '').lower().split()
         href = (link.get('href') or '').strip()
@@ -184,6 +198,15 @@ def _image_response(body, mime):
 _FALLBACK_SVG_CACHE = {}
 
 
+# Precompute the fallback SVG template to avoid string concatenation on each call.
+_FALLBACK_SVG_TEMPLATE = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" '
+    'viewBox="0 0 64 64">'
+    '<rect width="64" height="64" rx="14" fill="#2f6fed"/>'
+    '<text x="32" y="43" text-anchor="middle" font-family="sans-serif" '
+    'font-size="32" fill="#fff">{glyph}</text></svg>'
+)
+
 def _fallback_response(url):
     hostname = urlsplit(url).hostname or ''
     glyph = (hostname[0] if hostname else '?').upper()
@@ -193,13 +216,7 @@ def _fallback_response(url):
     if svg is None:
         # The glyph set is tiny and the SVG is a pure function of it,
         # so cache the encoded bytes per glyph instead of rebuilding.
-        svg = (
-            '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" '
-            'viewBox="0 0 64 64">'
-            '<rect width="64" height="64" rx="14" fill="#2f6fed"/>'
-            '<text x="32" y="43" text-anchor="middle" font-family="sans-serif" '
-            'font-size="32" fill="#fff">' + glyph + '</text></svg>'
-        ).encode('utf-8')
+        svg = (_FALLBACK_SVG_TEMPLATE.format(glyph=glyph)).encode('utf-8')
         _FALLBACK_SVG_CACHE[glyph] = svg
     return _image_response(svg, 'image/svg+xml')
 
