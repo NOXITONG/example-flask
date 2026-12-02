@@ -220,3 +220,51 @@ def test_clear_tokens_route(client):
     # token's fate is deterministic.
     assert response.get_json()['cleared'] >= 1
     assert resolve_token(token) is None
+
+
+def _set_password(monkeypatch, value):
+    import routes.main as main_module
+    monkeypatch.setattr(main_module, 'INDEX_PASSWORD', value)
+
+
+def test_index_gate_hides_toolbox_until_password(client, monkeypatch):
+    _set_password(monkeypatch, 's3cret-pass')
+    response = client.get('/')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert '访问密码' in body
+    assert '添加网页框' not in body
+
+
+def test_index_gate_wrong_password_stays_locked(client, monkeypatch):
+    _set_password(monkeypatch, 's3cret-pass')
+    response = client.post('/', data={'password': 'nope'})
+    assert response.status_code == 401
+    assert '密码错误' in response.get_data(as_text=True)
+    assert '添加网页框' not in client.get('/').get_data(as_text=True)
+
+
+def test_index_gate_correct_password_unlocks(client, monkeypatch):
+    _set_password(monkeypatch, 's3cret-pass')
+    response = client.post('/', data={'password': 's3cret-pass'})
+    assert response.status_code in (301, 302, 303, 308)
+    assert response.headers['Location'] == '/'
+    body = client.get('/').get_data(as_text=True)
+    assert '添加网页框' in body
+
+
+def test_index_gate_rate_limited(client, monkeypatch):
+    import routes.main as main_module
+    _set_password(monkeypatch, 's3cret-pass')
+    main_module._gate_times.clear()  # earlier gate tests share this bucket
+    for _ in range(10):
+        assert client.post('/', data={'password': 'wrong'}).status_code == 401
+    response = client.post('/', data={'password': 's3cret-pass'})
+    assert response.status_code == 429
+
+
+def test_index_gate_disabled_without_password(client):
+    # Default (empty NOX_INDEX_PASSWORD): the toolbox opens directly.
+    response = client.get('/')
+    assert response.status_code == 200
+    assert '添加网页框' in response.get_data(as_text=True)

@@ -1,5 +1,7 @@
 import gzip
 import logging
+import os
+import secrets
 from datetime import datetime, timedelta, timezone
 
 from flask import Flask, request
@@ -70,6 +72,10 @@ def create_app():
         timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
     app.config['MAX_CONTENT_LENGTH'] = 64 * 1024  # 64 KB JSON body cap
     app.json.ensure_ascii = False
+    # Signs the session cookie that remembers the index-page unlock; a random
+    # per-instance key is fine (a restart simply asks for the password again).
+    # Set NOX_SECRET_KEY to keep unlocks across restarts / multi-process deploys.
+    app.secret_key = os.environ.get('NOX_SECRET_KEY') or secrets.token_urlsafe(32)
 
     app.register_blueprint(main_bp)
     app.register_blueprint(api_bp)

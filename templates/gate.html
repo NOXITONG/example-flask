@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NOX工具箱 · 访问验证</title>
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --panel: #fff;
+    --text: #1f2329;
+    --muted: #606266;
+    --border: #dcdfe6;
+    --action-bg: rgba(0, 0, 0, .05);
+    --action-hover: rgba(0, 0, 0, .12);
+  }
+  :root[data-theme="dark"] {
+    --bg: #181b21;
+    --panel: #242830;
+    --text: #e6e8eb;
+    --muted: #a6adb9;
+    --border: #3a404b;
+    --action-bg: rgba(255, 255, 255, .08);
+    --action-hover: rgba(255, 255, 255, .16);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  .gate {
+    width: 360px;
+    max-width: calc(100vw - 32px);
+    padding: 32px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, .12);
+  }
+  h1 { margin: 0 0 6px; font-size: 20px; letter-spacing: 1px; }
+  .sub { margin: 0 0 24px; font-size: 13px; color: var(--muted); }
+  input {
+    width: 100%;
+    padding: 11px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--text);
+    font-size: 15px;
+    outline: none;
+  }
+  input:focus { border-color: #2f6fed; }
+  .field-error { color: #e34d59; font-size: 13px; margin: 10px 0 0; min-height: 18px; }
+  button {
+    width: 100%;
+    margin-top: 16px;
+    padding: 11px 0;
+    border: none;
+    border-radius: 8px;
+    background: #2f6fed;
+    color: #fff;
+    font-size: 15px;
+    cursor: pointer;
+  }
+  button:hover { background: #2559c9; }
+</style>
+</head>
+<body>
+<form class="gate" method="post" action="/">
+  <h1>NOX工具箱</h1>
+  <p class="sub">请输入访问密码</p>
+  <input type="password" name="password" placeholder="访问密码"
+         autocomplete="current-password" autofocus>
+  <p class="field-error">{{ error }}</p>
+  <button type="submit">进入</button>
+</form>
+<script>
+  // Match the toolbox theme when the visitor already chose one.
+  try {
+    const theme = localStorage.getItem('nox-toolbox-theme');
+    if (theme) document.documentElement.setAttribute('data-theme', theme);
+  } catch (e) { /* ignore */ }
+</script>
+</body>
+</html>
