@@ -131,7 +131,7 @@ def _parse_html(content):
     doc = lxml_html.document_fromstring(content)
     doctype = (doc.getroottree().docinfo.doctype
                if DOCTYPE_RE.search(content[:1024]) else '')
-    for base_tag in doc.xpath('//base'):
+    for base_tag in doc.iter('base'):
         base_tag.drop_tree()
     return doc, doctype
 

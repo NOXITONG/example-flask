@@ -167,19 +167,27 @@ def _image_response(body, mime):
     })
 
 
+_FALLBACK_SVG_CACHE = {}
+
+
 def _fallback_response(url):
     hostname = urlsplit(url).hostname or ''
     glyph = (hostname[0] if hostname else '?').upper()
     glyph = {'&': '&amp;', '<': '&lt;', '>': '&gt;',
              '"': '&quot;', "'": '&apos;'}.get(glyph, glyph)
-    svg = (
-        '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" '
-        'viewBox="0 0 64 64">'
-        '<rect width="64" height="64" rx="14" fill="#2f6fed"/>'
-        '<text x="32" y="43" text-anchor="middle" font-family="sans-serif" '
-        'font-size="32" fill="#fff">' + glyph + '</text></svg>'
-    )
-    return _image_response(svg.encode('utf-8'), 'image/svg+xml')
+    svg = _FALLBACK_SVG_CACHE.get(glyph)
+    if svg is None:
+        # The glyph set is tiny and the SVG is a pure function of it,
+        # so cache the encoded bytes per glyph instead of rebuilding.
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" '
+            'viewBox="0 0 64 64">'
+            '<rect width="64" height="64" rx="14" fill="#2f6fed"/>'
+            '<text x="32" y="43" text-anchor="middle" font-family="sans-serif" '
+            'font-size="32" fill="#fff">' + glyph + '</text></svg>'
+        ).encode('utf-8')
+        _FALLBACK_SVG_CACHE[glyph] = svg
+    return _image_response(svg, 'image/svg+xml')
 
 
 @api_bp.route('/api/favicon')
