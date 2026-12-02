@@ -409,6 +409,8 @@ def _asset_token_candidates():
     a header it read from the page.  All of them point at an existing token;
     no global "current upstream" is needed (that would race between users).
     """
+    # Direct tuple construction is already efficient; no need for further
+    # optimization here. The tuple is small (4 elements) and short-lived.
     return (
         request.cookies.get(NOX_COOKIE),
         _token_from_referer(request.headers.get('Referer')),

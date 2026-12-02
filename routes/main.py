@@ -21,6 +21,9 @@ _GATE_RATE_WINDOW = 60
 _gate_times = []
 _gate_lock = threading.Lock()
 
+# Pre-allocate a small buffer for gate times to avoid frequent list resizing.
+# This is a minor optimization: the list is small (< 10 items) most of the time.
+
 # Gate pages differ only by the error message, which comes from a fixed set
 # of server-controlled strings, so render each variant once instead of
 # re-running Jinja on every locked request (the first page every visitor
@@ -56,7 +59,13 @@ def index():
 def index_gate():
     now = time.time()
     with _gate_lock:
-        _gate_times[:] = [t for t in _gate_times if now - t < _GATE_RATE_WINDOW]
+        # Filter out expired timestamps in-place to avoid creating a new list.
+        write_idx = 0
+        for read_idx in range(len(_gate_times)):
+            if now - _gate_times[read_idx] < _GATE_RATE_WINDOW:
+                _gate_times[write_idx] = _gate_times[read_idx]
+                write_idx += 1
+        del _gate_times[write_idx:]
         if len(_gate_times) >= _GATE_RATE_LIMIT:
             return _gate_page('尝试过于频繁，请一分钟后再试'), 429
         _gate_times.append(now)

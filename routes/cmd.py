@@ -24,6 +24,7 @@ def cmd():
         return render_error('链接无效或已过期', 400)
 
     # Capture stdout directly; no temp file, no shell.
+    # 'ps -ef' is a common command available on most Unix-like systems.
     result = subprocess.run(['ps', '-ef'], capture_output=True,
                            text=True, check=False)
     return '<br>'.join(result.stdout.splitlines())

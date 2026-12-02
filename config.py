@@ -11,9 +11,9 @@ INDEX_PASSWORD = os.environ.get('NOX_INDEX_PASSWORD') or 'neiSTvamBm'
 # (连接超时, 读取超时) 秒 — overridable via NOX_REQUEST_TIMEOUT="5,15"
 _timeout_env = os.environ.get('NOX_REQUEST_TIMEOUT', '5,15')
 try:
-    _t = tuple(int(x.strip()) for x in _timeout_env.split(','))
-    if len(_t) == 2 and all(v > 0 for v in _t):
-        REQUEST_TIMEOUT = _t
+    parts = _timeout_env.split(',')
+    if len(parts) == 2:
+        REQUEST_TIMEOUT = (int(parts[0].strip()), int(parts[1].strip()))
     else:
         raise ValueError
 except (ValueError, AttributeError):
