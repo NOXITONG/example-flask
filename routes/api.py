@@ -38,6 +38,12 @@ _UNSAFE_SCHEMES = ('javascript:', 'data:', 'vbscript:', 'file:', 'ftp:',
                    'mailto:', 'tel:', 'about:', 'blob:')
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
 
+# Precomputed request headers per fetch kind: _fetch used to copy the
+# shared dict and override Accept on every redirect hop.
+_PAGE_HEADERS = dict(headers, Accept='text/html,application/xhtml+xml,'
+                                   'application/xml;q=0.9,*/*;q=0.8')
+_ICON_HEADERS = dict(headers, Accept='image/*,*/*;q=0.8')
+
 
 @api_bp.route('/api/token', methods=['POST'])
 def api_token():
@@ -75,13 +81,11 @@ def _normalize_url(raw):
     return value
 
 
-def _fetch(url, accept):
+def _fetch(url, request_headers):
     """Fetch with manual redirects so every hop is validated again."""
     current = url
     for _ in range(FAVICON_REDIRECTS + 1):
         safeurl.assert_safe_url(current)
-        request_headers = dict(headers)
-        request_headers['Accept'] = accept
         res = _session.get(current, headers=request_headers,
                            timeout=FAVICON_TIMEOUT,
                            allow_redirects=False, stream=True)
@@ -189,15 +193,14 @@ def api_favicon():
         return _image_response(*cached)
 
     try:
-        page_res, page_url = _fetch(
-            target, 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
+        page_res, page_url = _fetch(target, _PAGE_HEADERS)
         try:
             page_body = _read_limited(page_res)
         finally:
             page_res.close()
         icon_url = _find_icon_url(page_url, page_body)
 
-        icon_res, _ = _fetch(icon_url, 'image/*,*/*;q=0.8')
+        icon_res, _ = _fetch(icon_url, _ICON_HEADERS)
         try:
             icon_body = _read_limited(icon_res)
         finally:
