@@ -160,8 +160,9 @@ def _cache_get(key):
 
 def _cache_set(key, body, mime):
     with _favicon_lock:
+        # OrderedDict.__setitem__ already appends at the end, so no
+        # move_to_end is needed here (unlike _cache_get's LRU touch).
         _favicon_cache[key] = (time.time() + FAVICON_TTL, body, mime)
-        _favicon_cache.move_to_end(key)
         while len(_favicon_cache) > FAVICON_MAX_ENTRIES:
             _favicon_cache.popitem(last=False)
 

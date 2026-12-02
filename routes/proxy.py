@@ -27,7 +27,6 @@ CSS_RULE_RE = re.compile(
 DOCTYPE_RE = re.compile(rb'<\s*!doctype\b', re.IGNORECASE)
 NO_CACHE_RE = re.compile(r'\b(?:no-cache|no-store)\b', re.IGNORECASE)
 HTML_TYPES = ('text/html', 'application/xhtml+xml')
-LINK_ATTRS = ('href', 'src', 'action')
 MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB cap on proxied HTML pages
 MAX_BINARY_BYTES = 10 * 1024 * 1024  # 10 MB cap on non-HTML responses
 
@@ -141,10 +140,13 @@ def _collect_html_urls(doc, base_url, scheme, collected,
                        link_targets, srcset_targets):
     """First pass: resolve every URL once and remember where it belongs."""
     for element in doc.iter('*'):
-        # Short-circuit attribute lookup instead of building sets: most
-        # elements carry none of these attributes at all.
-        if not (element.get('href') or element.get('src')
-                or element.get('action') or element.get('srcset')):
+        # Fetch each attribute once: the short-circuit below and the
+        # rewrite loop both need them, and most elements carry none.
+        href = element.get('href')
+        src = element.get('src')
+        action = element.get('action')
+        srcset = element.get('srcset')
+        if not (href or src or action or srcset):
             continue
         # ES module scripts resolve their internal relative imports
         # (import("./chunk.js")) against their own URL, so rewriting src
@@ -154,8 +156,7 @@ def _collect_html_urls(doc, base_url, scheme, collected,
         # ones load straight from upstream.
         if element.tag == 'script':
             continue
-        for attr in LINK_ATTRS:
-            value = element.get(attr)
+        for attr, value in (('href', href), ('src', src), ('action', action)):
             if not value:
                 continue
             absolute = _absolute_url(value, base_url, scheme)
@@ -163,7 +164,6 @@ def _collect_html_urls(doc, base_url, scheme, collected,
                 collected.append(absolute)
                 link_targets.append((element, attr, absolute))
 
-        srcset = element.get('srcset')
         if not srcset:
             continue
         entries = []
@@ -198,7 +198,9 @@ def _read_capped(res, max_bytes):
     the caller can reject before anything is sent to the client.  Oversized
     or fully-read responses are closed so the pooled connection is reused.
     """
-    chunks = []
+    # bytearray.append is cheaper than a list of chunk objects followed by
+    # b''.join for the multi-MB pages this cap allows.
+    buffer = bytearray()
     total = 0
     for chunk in res.iter_content(65536):
         if not chunk:
@@ -207,9 +209,9 @@ def _read_capped(res, max_bytes):
         if total > max_bytes:
             res.close()
             return None
-        chunks.append(chunk)
+        buffer += chunk
     res.close()
-    return b''.join(chunks)
+    return bytes(buffer)
 
 
 def _declared_length(res, cap):
