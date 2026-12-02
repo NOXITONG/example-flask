@@ -1,8 +1,17 @@
 from flask import render_template
 
+# Error pages differ only by (message, code), both server-controlled constants,
+# so render each variant once instead of re-running Jinja per error.
+_error_cache = {}
+
 
 def render_error(message, code=500):
-    return render_template('error.html', message=message, code=code), code
+    key = (message, code)
+    body = _error_cache.get(key)
+    if body is None:
+        body = render_template('error.html', message=message, code=code)
+        _error_cache[key] = body
+    return body, code
 
 
 def register_error_handlers(app):

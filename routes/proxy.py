@@ -270,11 +270,10 @@ def fetch_and_rewrite(target_url, token=None):
                 base_url = res.url
                 scheme = urlsplit(base_url).scheme
                 collected = []
-                CSS_RULE_RE.sub(
-                    lambda m: _collect_css_match(m, base_url, scheme,
-                                                 collected),
-                    css_text,
-                )
+                # finditer collects URLs without re.sub rebuilding the
+                # unchanged stylesheet text a second time.
+                for match in CSS_RULE_RE.finditer(css_text):
+                    _collect_css_match(match, base_url, scheme, collected)
                 token_map = _token_map(collected)
                 css_text = CSS_RULE_RE.sub(
                     lambda m: _rewrite_css_match(m, base_url, scheme,

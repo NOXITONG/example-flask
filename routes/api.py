@@ -102,7 +102,7 @@ def _read_limited(res):
     if callable(iterator):
         chunks = []
         total = 0
-        for chunk in iterator(8192):
+        for chunk in iterator(65536):
             if not chunk:
                 continue
             chunks.append(chunk)
