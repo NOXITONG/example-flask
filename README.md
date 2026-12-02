@@ -80,7 +80,7 @@ flowchart LR
 flowchart TD
     A[上游响应] --> B{Content-Type?}
     B -->|HTML / XHTML| C[lxml 解析]
-    C --> D[删除 base 标签<br/>收集 href/src/action/srcset]
+    C --> D[删除 base 标签<br/>收集 href/src/action/srcset<br/>跳过 script 的 src]
     D --> E[批量铸造子资源令牌<br/>一次落盘]
     E --> F[二次遍历改写<br/>序列化返回]
     B -->|text/css| G[单正则一次扫描<br/>url 与 @import]
@@ -92,6 +92,7 @@ flowchart TD
 ```
 
 - HTML 页面写入 `nox_upstream` Cookie（1 天，SameSite=Lax，HttpOnly），供 JS 发起的子资源定位上游
+- `<script src>` 不改写：ES 模块脚本（如 GitHub 渲染 Mermaid 图所用的 `type="module"`）会按自身 URL 解析内部相对导入，改写 src 会断掉整张模块图、客户端渲染永远不执行。根路径脚本仍会落到兜底路由、由 Cookie 定位上游；绝对路径脚本直接从上游加载
 - 兜底路由按优先级取令牌：Cookie → Referer 中的 `t=` → `X-Nox-Upstream-Token` 头 → 查询串 `t=`，并在转发前剥掉 `t=` 防止泄漏给上游
 - 旧格式链接（`?url=U2FsdGVkX1...` AES 书签、`?cmd=...`）一律返回 400 提示重新打开，不再解密执行
 

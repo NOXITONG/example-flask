@@ -142,6 +142,14 @@ def _collect_html_urls(doc, base_url, scheme, collected,
     for element in doc.iter('*'):
         if not (set(element.attrib) & URL_ATTRS):
             continue
+        # ES module scripts resolve their internal relative imports
+        # (import("./chunk.js")) against their own URL, so rewriting src
+        # breaks the whole module graph and client-side rendering (e.g.
+        # GitHub's Mermaid diagrams) never runs. Root-relative script
+        # srcs still reach the SPA catch-all via the cookie; absolute
+        # ones load straight from upstream.
+        if element.tag == 'script':
+            continue
         for attr in LINK_ATTRS:
             value = element.get(attr)
             if not value:
