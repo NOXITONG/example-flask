@@ -210,3 +210,13 @@ def test_api_token_rate_limited(client):
         client.post('/api/token', json={'url': 'http://example.com/'})
     response = client.post('/api/token', json={'url': 'http://example.com/'})
     assert response.status_code == 429
+
+
+def test_clear_tokens_route(client):
+    token = create_token('http://example.com/')
+    response = client.post('/api/tokens/clear')
+    assert response.status_code == 200
+    # Other tests in this process may leave tokens behind; only this
+    # token's fate is deterministic.
+    assert response.get_json()['cleared'] >= 1
+    assert resolve_token(token) is None

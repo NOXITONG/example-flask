@@ -276,6 +276,7 @@
       <input id="searchInput" class="search-input" type="search" placeholder="搜索别名…" autocomplete="off">
       <select id="categoryFilter" class="filter-select" aria-label="分类筛选"></select>
       <button class="theme-btn" id="themeBtn">切换深色</button>
+      <button class="theme-btn" id="clearTokensBtn" title="清空服务端令牌存储，已打开的代理链接会失效">清空令牌</button>
       <button class="add-btn" id="addBtn">+ 添加网页框</button>
     </div>
   </div>
@@ -514,6 +515,18 @@ document.getElementById('themeBtn').onclick = () => {
   const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
   try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* ignore */ }
   applyTheme(next);
+};
+
+document.getElementById('clearTokensBtn').onclick = async () => {
+  if (!confirm('确定清空服务端全部令牌吗？正在打开的代理页面链接会失效。')) return;
+  try {
+    const resp = await fetch('/api/tokens/clear', {method: 'POST'});
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const data = await resp.json();
+    showToast('已清空 ' + data.cleared + ' 条令牌');
+  } catch (e) {
+    showToast('清空失败：' + e.message);
+  }
 };
 
 let searchTimer = null;

@@ -117,6 +117,22 @@ def test_cap_evicts_least_recently_used(store, monkeypatch):
     assert tokens.resolve_token(page[3]) is None
 
 
+def test_clear_tokens_empties_store(store):
+    first = tokens.create_token(ASCII_URL)
+    second = tokens.create_token(CHINESE_URL)
+    assert len(tokens._tokens) == 2
+    cleared = tokens.clear_tokens()
+    assert cleared == 2
+    assert tokens._tokens == {}
+    assert tokens._reverse == {}
+    assert tokens.resolve_token(first) is None
+    assert tokens.resolve_token(second) is None
+    with store.open(encoding='utf-8') as handle:
+        assert json.load(handle) == {}
+    # The store stays usable after a clear.
+    assert tokens.resolve_token(tokens.create_token(ASCII_URL)) == ASCII_URL
+
+
 def test_expired_token_is_not_resolved(store, monkeypatch):
     token = tokens.create_token(ASCII_URL)
     monkeypatch.setattr(tokens, 'MAX_AGE_SECONDS', -1)

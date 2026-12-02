@@ -9,7 +9,7 @@ from lxml import html as lxml_html
 
 from config import headers
 import safeurl
-from tokens import create_token
+from tokens import clear_tokens, create_token
 
 api_bp = Blueprint('api', __name__)
 
@@ -59,6 +59,12 @@ def api_token():
     if not isinstance(url, str) or not url.strip():
         return jsonify({'error': 'url must be a non-empty string'}), 400
     return jsonify({'token': create_token(url)}), 200
+
+
+@api_bp.route('/api/tokens/clear', methods=['POST'])
+def api_clear_tokens():
+    """Drop every token, e.g. triggered by the navigation page's clear button."""
+    return jsonify(cleared=clear_tokens()), 200
 
 
 @api_bp.route('/healthz')

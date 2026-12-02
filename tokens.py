@@ -281,6 +281,22 @@ def create_token(url: str) -> str:
     return create_tokens([url])[0]
 
 
+def clear_tokens():
+    """Drop every token: in-memory mappings, reverse index, and the store file.
+
+    Used by the navigation page's clear button. Returns how many entries
+    were dropped. The store is rewritten as an empty mapping (rather than
+    deleted) so the stat-signature reload logic keeps working unchanged.
+    """
+    with _lock:
+        with _file_lock():
+            count = len(_tokens)
+            _tokens.clear()
+            _reverse.clear()
+            _save_unlocked()
+            return count
+
+
 def resolve_token(token: str):
     """Return the URL for *token*, or None when it is unknown/expired."""
     if not token:
