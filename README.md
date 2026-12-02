@@ -2,42 +2,132 @@
 
 一个基于 Flask 的轻量 Web 服务，提供网页链接代理与远程命令执行功能。
 
-## 功能
+核心思路：**服务端持有「令牌 → 真实地址」的映射，浏览器只看到指向本服务的中转链接**。页面中所有链接被改写为 `/url?t=<token>`，点击后由服务端代抓上游页面并改写，形成闭环——上游地址对导航页之外完全不可见。
+
+## 功能总览
 
 服务提供七个路由：
 
-- `/`：导航页「NOX工具箱」。以卡片形式展示网页，支持新增、编辑、删除；卡片显示别名、分类和站点图标（加载失败时回退为随机色字母图标）。支持按别名搜索、按分类筛选、拖拽排序和深色模式；点击卡片时显示加载状态，跳转到对应的代理地址。
-- `/api/token`：令牌接口。接收 JSON 请求体 `{"url": "..."}`（`POST`），返回 `{"token": "..."}`，供导航页生成跳转链接。缺少或非法的 `url` 返回 400。
-- `/api/favicon`：站点图标接口。传入明文 `url` 参数，抓取站点图标并返回图片（带一天缓存）；带 SSRF 防护，失败时返回 SVG 字母图标。
-- `/healthz`：健康检查接口。返回 `{"status": "ok"}`（HTTP 200），不访问网络或数据库，可用于存活探测。
-- `/url`：网页代理接口。接收 `t=<token>` 参数，解析出真实地址后由服务端抓取页面，并把页面中所有链接改写为经本服务中转的 `/url?t=<token>` 链接，再返回给客户端。令牌无效或已过期返回 400；目标地址命中 SSRF 防护（内网/环回/元数据地址）返回 403。
-- `/cmd`：远程命令执行接口。接收 `t=<token>` 参数，解析出命令后在本机执行，并返回进程列表。令牌无效或已过期返回 400。
-- `/<path>`：SPA 子资源兜底路由。未被上述精确路由匹配的路径（如 SPA 直接请求的 `/_next/static/...`、`/api/v1/...`）会按 Cookie 或 Referer 中的 `t=` 令牌，转发到同一上游站点的根路径；没有有效令牌或上游不安全时返回统一 404/403 页面。
+| 路由 | 方法 | 作用 |
+| --- | --- | --- |
+| `/` | GET | 导航页「NOX工具箱」：卡片式网页管理（增删改查、搜索、分类筛选、拖拽排序、深色模式），点击卡片跳转代理地址 |
+| `/api/token` | POST | 令牌接口。请求体 `{"url": "..."}`，返回 `{"token": "..."}`，供导航页生成跳转链接 |
+| `/api/favicon` | GET | 站点图标接口。传入明文 `url`，抓取站点图标并返回图片（一天缓存），失败回退 SVG 字母图标 |
+| `/healthz` | GET | 健康检查。返回 `{"status": "ok"}`，不访问网络或数据库 |
+| `/url` | GET | 网页代理。`t=<token>` 解析出真实地址后服务端抓取页面，改写全部链接后返回 |
+| `/cmd` | GET | 远程命令执行。`t=<token>` 解析出命令后在本机执行（默认关闭，需环境变量开启） |
+| `/<path>` | GET | SPA 子资源兜底路由。按 Cookie/Referer 中的令牌转发到同一上游 |
 
-代理 HTML 时会写入 `nox_upstream` Cookie（1 天，SameSite=Lax，HttpOnly）。所有出站请求（`/url`、兜底路由、favicon）都经过同一套 SSRF 防护：仅允许 http/https，且主机名解析结果不得落在环回、私网或云元数据地址段。代理请求复用同一个 `requests.Session`，对同一上游免重复 TCP/TLS 握手。非 HTML 资源（JS/CSS/图片等）原样透传：上游声明了 `Content-Length` 且未超上限时按块流式转发，不整包缓冲；声明长度超限直接拒绝（502），未声明长度则边读边限流（HTML 上限 5MB，其他 10MB）。favicon 与代理的流式响应读取完毕（或重定向跳过后）都会关闭，连接归还连接池复用。旧格式链接（`?url=U2FsdGVkX1...` 或 `?cmd=...`）现在返回 400 提示，请从工具箱重新打开。
+## 打开一个网页框的完整流程
+
+从点击卡片到页面渲染完成，涉及令牌铸造、页面抓取、链接改写三个阶段：
+
+```mermaid
+sequenceDiagram
+    participant B as 浏览器
+    participant S as Flask 服务
+    participant U as 上游站点
+
+    B->>S: POST /api/token {"url": "https://example.com/"}
+    S->>S: 请求体校验 + 限速（10 次/分钟）
+    S->>S: create_token：铸造令牌并原子写入 tokens.json
+    S-->>B: {"token": "Ab3xK9..."}
+
+    B->>S: GET /url?t=Ab3xK9...
+    S->>S: resolve_token：反查真实地址
+    S->>U: GET 页面（stream=True，流式读取）
+    U-->>S: HTML 字节流
+    S->>S: lxml 解析 → 改写所有链接为 /url?t=... → 铸造子资源令牌（一次落盘）
+    S-->>B: 改写后的 HTML + nox_upstream Cookie（1 天）
+
+    B->>S: GET /url?t=子资源令牌（图片/JS/CSS）
+    S->>U: 非 HTML 透传（声明长度未超限则流式转发）
+    U-->>B: 原样字节
+```
+
+## 令牌机制
+
+令牌是服务端生成的 URL 安全随机串（`secrets.token_urlsafe`），**单向映射**：浏览器拿到什么、令牌对应什么地址，页面里看不到任何真实地址。
+
+```mermaid
+flowchart LR
+    subgraph 内存["进程内存（热路径）"]
+        T["_tokens<br/>token → {url, created}"]
+        R["_reverse<br/>url → token（反查索引）"]
+    end
+    subgraph 磁盘["磁盘（持久化）"]
+        F[("tokens.json<br/>紧凑 JSON")]
+        L["<store>.lock<br/>flock 跨进程互斥"]
+    end
+    T <-->|"增量维护"| R
+    T <-->|"原子写入<br/>os.replace"| F
+    L -->|"串行化写入"| F
+```
+
+关键设计：
+
+- **反查索引**：同一 URL 重复出现时直接复用已有令牌，不重复铸造、不重复落盘
+- **stat 签名跳过重载**：`(mtime_ns, size, inode)` 未变就跳过整文件 JSON 重解析——每代理一个页面省一次文件读
+- **容量与过期**：最多 5000 条、FIFO 淘汰；超过 30 天的条目按需清理（60 秒一次全扫 + 每次访问的单条检查）
+- **跨进程安全**：`flock` 锁文件串行化同一主机上的多进程写入；多主机需共享存储自身支持并发
+- **持久化语义**：服务重启后 `tokens.json` 仍在则链接继续有效；删除文件会使已有链接失效
+
+## 代理改写细节
+
+`/url` 与兜底路由共用 `fetch_and_rewrite`，按内容类型分流：
+
+```mermaid
+flowchart TD
+    A[上游响应] --> B{Content-Type?}
+    B -->|HTML / XHTML| C[lxml 解析]
+    C --> D[删除 base 标签<br/>收集 href/src/action/srcset]
+    D --> E[批量铸造子资源令牌<br/>一次落盘]
+    E --> F[二次遍历改写<br/>序列化返回]
+    B -->|text/css| G[单正则一次扫描<br/>url 与 @import]
+    G --> H[批量铸造令牌<br/>保留引号风格]
+    B -->|其他二进制| I{Content-Length?}
+    I -->|"声明且 ≤ 10MB"| J[流式透传<br/>不整包缓冲]
+    I -->|"声明且 > 10MB"| K[直接 502<br/>不读 body]
+    I -->|未声明| L[边读边限流<br/>超 10MB 拒绝]
+```
+
+- HTML 页面写入 `nox_upstream` Cookie（1 天，SameSite=Lax，HttpOnly），供 JS 发起的子资源定位上游
+- 兜底路由按优先级取令牌：Cookie → Referer 中的 `t=` → `X-Nox-Upstream-Token` 头 → 查询串 `t=`，并在转发前剥掉 `t=` 防止泄漏给上游
+- 旧格式链接（`?url=U2FsdGVkX1...` AES 书签、`?cmd=...`）一律返回 400 提示重新打开，不再解密执行
+
+## SSRF 防护
+
+所有出站请求（`/url`、兜底路由、favicon）共用 `safeurl.assert_safe_url`：
+
+1. 仅允许 http/https 协议
+2. 主机名若为 IP 字面量，直接判段；主机名则先 DNS 解析再逐条判段
+3. 拒绝环回、私网、链路本地、多播、保留地址及云元数据地址（`169.254.169.254`）
+
+favicon 的重定向逐跳重新校验（最多 3 跳），防止通过 302 跳进内网。
 
 ## 技术栈
 
 - Web 框架：Flask 3.1.3，通过 waitress 启动（单进程、16 线程，监听 `PORT` 环境变量，默认 8080）
-- 网络请求：requests（页面代理复用单例 Session）
-- 页面解析：lxml（favicon 发现与代理 HTML 改写共用，BeautifulSoup 仅测试依赖）
-- 令牌映射：服务端随机令牌（`secrets.token_urlsafe`），映射持久化到 `tokens.json`（紧凑 JSON 分隔符，文件更小）；最多 5000 条、FIFO 淘汰，超过 30 天的条目按需清理；文件 stat 签名未变时跳过整文件重解析
-- SSRF 防护：`safeurl.assert_safe_url` 统一校验所有出站 URL
+- 网络请求：requests（页面代理与 favicon 复用单例 Session + 连接池，免重复 TCP/TLS 握手）
+- 页面解析：lxml（favicon 发现与代理 HTML 改写共用；BeautifulSoup 仅测试依赖）
+- 响应压缩：after_request 钩子对 ≥500B 的可压缩类型做 gzip（level 6，流式响应跳过）
+- 令牌映射：见上文「令牌机制」
+- SSRF 防护：`safeurl.assert_safe_url` 统一校验
 
 ## 目录结构
 
 ```
-app.py            应用工厂（gzip、蓝图注册）
+app.py            应用工厂（gzip、安全头、蓝图注册）
 safeurl.py        出站 URL 的 SSRF 校验（favicon 与代理共用）
 tokens.py         服务端令牌映射（生成、解析、持久化）
-config.py         版本号与请求超时等常量
-errors.py         统一错误页
+config.py         版本号与请求超时等常量（支持环境变量覆盖）
+errors.py         统一错误页（400/403/404/500/502/504）
 routes/           main（导航页）、api（令牌/favicon/健康检查）、
                   proxy（页面代理与 SPA 兜底）、cmd（远程命令）
 templates/        index.html（导航页）、error.html（错误页）
-tests/            pytest 用例
+tests/            pytest 用例（97 个）
 requirements.txt  运行时依赖
-requirements-dev.txt  测试依赖（pytest）
+requirements-dev.txt  测试依赖（pytest、beautifulsoup4）
 Procfile          进程启动配置
 freeze_pip.py     依赖冻结辅助脚本（仅回写运行时依赖）
 ```
@@ -53,7 +143,7 @@ waitress-serve --listen=*:${PORT:-8080} --threads=16 app:app
 
 `Procfile` 使用同一命令，通过 `sh -c` 让 `${PORT:-8080}` 在运行时展开。开发模式下也可直接运行 `python app.py`。
 
-waitress 以**单进程 + 线程池**方式运行，没有 gunicorn 的控制 socket，也不会在只读文件系统上创建 `/root/.gunicorn/gunicorn.ctl`；无需 `gunicorn.conf.py` 一类的多 worker 配置。端口完全由 `PORT` 决定，不设置时回退到 8080。
+waitress 以**单进程 + 线程池**方式运行，没有 gunicorn 的控制 socket，也不会在只读文件系统上创建 `/root/.gunicorn/gunicorn.ctl`；无需多 worker 配置。端口完全由 `PORT` 决定，不设置时回退到 8080。
 
 令牌映射默认保存在**第一个可写的候选目录**下的 `tokens.json`（已加入 `.gitignore`，不会提交）。候选顺序为：仓库目录 → `/app/.cache` → `/tmp`，启动时以真实写文件测试探测，以适配 Hostless 的只读根文件系统。可通过环境变量 `NOX_TOKEN_STORE` 强制指定路径，跳过探测，例如：
 
@@ -61,9 +151,7 @@ waitress 以**单进程 + 线程池**方式运行，没有 gunicorn 的控制 so
 NOX_TOKEN_STORE=/var/lib/nox/tokens.json waitress-serve --listen=*:8080 --threads=16 app:app
 ```
 
-若多进程或多容器同时运行，令牌存储必须位于**共享文件系统**上，否则各进程看到的映射不一致，部分链接会失效。此时应把 `NOX_TOKEN_STORE` 指向挂载的共享卷（例如上面的 `/var/lib/nox/tokens.json`）。写入由 `flock`（锁文件 `<NOX_TOKEN_STORE>.lock`）串行化，可保护同一主机上的多个进程；`flock` 不保证跨主机互斥，多主机场景需要后端存储自身支持并发写入。
-
-注意：令牌是服务端随机生成的，服务重启后 `tokens.json` 仍在则链接继续有效；删除该文件会使已有链接失效。旧的 AES 加密书签不再可用，需要重新添加。
+若多进程或多容器同时运行，令牌存储必须位于**共享文件系统**上，否则各进程看到的映射不一致，部分链接会失效。此时应把 `NOX_TOKEN_STORE` 指向挂载的共享卷。写入由 `flock`（锁文件 `<NOX_TOKEN_STORE>.lock`）串行化，可保护同一主机上的多个进程；`flock` 不保证跨主机互斥，多主机场景需要后端存储自身支持并发写入。
 
 ## 测试
 
@@ -76,4 +164,6 @@ python -m pytest -q
 
 ## 安全提示
 
-`/cmd` 接口会执行传入的任意系统命令，且没有身份校验。请勿将该服务暴露到公网，以免服务器被任意控制。`tokens.json` 以明文保存 URL 与命令，请限制其文件权限；旧的 AES 加密链接已不再被支持。
+- `/cmd` 接口会执行传入的任意系统命令，且没有身份校验。请勿将该服务暴露到公网，以免服务器被任意控制。默认关闭，需 `NOX_CMD_KEY` 环境变量显式开启
+- `tokens.json` 以明文保存 URL 与命令，请限制其文件权限
+- 旧的 AES 加密链接已不再被支持，需重新添加
