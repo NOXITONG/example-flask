@@ -69,9 +69,7 @@ def _cache_control(normalized_type, upstream):
     return 'public, max-age=3600'
 
 
-def _token_map(urls):
-    """Mint (or reuse) tokens for a whole batch in one store write."""
-    return dict(zip(urls, create_tokens(urls)))
+# _token_map inlined where used to avoid a tiny function-call overhead.
 
 
 def _css_match_url(match):
@@ -297,7 +295,7 @@ def fetch_and_rewrite(target_url, token=None):
                 for match in CSS_RULE_RE.finditer(css_text):
                     _collect_css_match(match, base_url, scheme, resolved)
                 collected = [v for v in resolved.values() if v is not None]
-                token_map = _token_map(collected)
+                token_map = dict(zip(collected, create_tokens(collected)))
                 css_text = CSS_RULE_RE.sub(
                     lambda m: _rewrite_css_match(m, base_url, scheme,
                                                   token_map, resolved),
@@ -338,7 +336,7 @@ def fetch_and_rewrite(target_url, token=None):
                            link_targets, srcset_targets)
         # Dedupe before minting: repeated URLs (common on real pages)
         # would otherwise cost a reverse-index lookup per duplicate.
-        token_map = _token_map(dict.fromkeys(collected))
+        token_map = dict(zip(dict.fromkeys(collected), create_tokens(dict.fromkeys(collected))))
 
         # Second pass: apply the replacements using the pre-built mapping.
         _rewrite_html_urls(link_targets, srcset_targets, token_map)

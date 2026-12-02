@@ -18,7 +18,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 def _candidate_store_dirs():
-    """Directories to try for the default token store, in priority order."""
+    """Directories to try for the default token store, in priority order.
+
+    Priority: repo dir (for dev/local deploys) -> /app/.cache (conventional
+    writable cache) -> /tmp (fallback on read-only root FS).
+    """
     return [
         Path(__file__).resolve().parent,  # repo directory when writable
         Path('/app/.cache'),              # conventional writable cache location

@@ -93,8 +93,7 @@ def create_app():
     # (e.g. Railway) classify those lines as errors. Silence them so the
     # runtime log stays clean.
     logging.getLogger('waitress').setLevel(logging.WARNING)
-    # Use UTC for the start time, then format in the desired timezone.
-    # Use a fixed UTC+8 timezone for the start time display.
+    # Format start time in UTC+8 for display.
     app.config["START_TIME"] = datetime.now(timezone.utc).astimezone(
         timezone(timedelta(hours=8))
     ).strftime("%Y-%m-%d %H:%M:%S")
