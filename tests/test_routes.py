@@ -217,9 +217,12 @@ def test_favicon_fetch_closes_redirect_hops(client, monkeypatch):
     assert first.closed  # abandoned redirect hop must be closed too
 
 
-def test_api_token_rate_limited(client):
-    for _ in range(11):
-        client.post('/api/token', json={'url': 'http://example.com/'})
+def test_api_token_rate_limited(client, monkeypatch):
+    import routes.api as api_module
+    monkeypatch.setattr(api_module, '_token_times', [])  # isolate from earlier tests
+    for _ in range(200):
+        assert client.post('/api/token',
+                           json={'url': 'http://example.com/'}).status_code == 200
     response = client.post('/api/token', json={'url': 'http://example.com/'})
     assert response.status_code == 429
 

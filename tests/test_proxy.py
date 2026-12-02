@@ -213,6 +213,46 @@ def test_proxy_html_rewrites_srcset_and_preserves_descriptors(client, monkeypatc
     ]
 
 
+def test_proxy_srcset_data_url_preserved(client, monkeypatch):
+    html = ('<html><body><img srcset="data:image/png;base64,AAA 1x, '
+            '/real.png 2x"></body></html>')
+    _fake_get(monkeypatch, FakeResponse(html.encode('utf-8'), PAGE_URL))
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 200
+
+    soup = BeautifulSoup(response.get_data(as_text=True), 'html.parser')
+    srcset = soup.find('img')['srcset']
+    data_part, real_part = [part.strip() for part in srcset.split(', ')]
+    assert data_part == 'data:image/png;base64,AAA 1x'
+    assert real_part.startswith('/url?t=') and real_part.endswith(' 2x')
+    assert _resolve_from(real_part.split()[0]) == 'https://example.org/real.png'
+
+
+def test_proxy_stream_error_closes_and_returns_502(client, monkeypatch):
+    import requests
+
+    class BrokenResponse(FakeResponse):
+        def __init__(self):
+            super().__init__(b'<html><body>ok</body></html>', PAGE_URL)
+            self.closed = False
+
+        def iter_content(self, chunk_size=1):
+            yield self.content[:4]
+            raise requests.exceptions.RequestException('stream broke')
+
+        def close(self):
+            self.closed = True
+
+    res = BrokenResponse()
+    _fake_get(monkeypatch, res)
+
+    response = client.get(_proxy_url())
+    assert response.status_code == 502
+    assert '无法访问目标站点' in response.get_data(as_text=True)
+    assert res.closed
+
+
 def test_proxy_many_links_saves_once_and_shares_tokens(client, monkeypatch):
     import tokens as tokens_module
 

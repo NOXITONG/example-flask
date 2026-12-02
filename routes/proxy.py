@@ -141,14 +141,22 @@ def _rewrite_css_match(match, base_url, scheme, token_map, resolved):
     return f'url({quote_char}/url?t={token_map[absolute]}{quote_char})'
 
 
+# A data: URL may carry commas in its payload (e.g. base64), so a plain
+# split(',') would cut one candidate in two.  Match candidates instead:
+# the URL is one whitespace-free token, except data: URLs which may include
+# commas; descriptors are the following tokens up to the next separator.
+_SRCSET_CANDIDATE_RE = re.compile(
+    r'[ \t\r\n,]*(?P<url>data:[^\s]*|[^,\s]+)'
+    r'(?P<descriptor>(?:[ \t\r\n]+[^,\s]+)*)',
+    re.IGNORECASE)
+
+
 def _srcset_candidates(value):
     """Yield (url, descriptor, original candidate) for each srcset entry."""
-    for candidate in value.split(','):
-        candidate = candidate.strip()
-        if not candidate:
-            continue
-        parts = candidate.split()
-        yield parts[0], ' '.join(parts[1:]), candidate
+    for match in _SRCSET_CANDIDATE_RE.finditer(value):
+        url = match.group('url')
+        descriptor = match.group('descriptor').strip()
+        yield url, descriptor, url + (' ' + descriptor if descriptor else '')
 
 
 def _parse_html(content):
@@ -212,6 +220,11 @@ def _collect_html_urls(doc, base_url, scheme, collected,
             continue
         entries = []
         for url_part, descriptor, candidate in _srcset_candidates(srcset):
+            # data: URLs (lazy-load placeholders) must survive verbatim;
+            # None means "leave the candidate untouched" in the rewrite pass.
+            if url_part.lower().startswith('data:'):
+                entries.append((None, descriptor, candidate))
+                continue
             absolute = _absolute_url(url_part, base_url, scheme)
             if absolute is not None:
                 collected.append(absolute)
@@ -243,23 +256,25 @@ def _read_capped(res, max_bytes):
     """Buffer at most *max_bytes* of a streamed response.
 
     Returns the bytes, or None when the upstream body exceeds the cap so
-    the caller can reject before anything is sent to the client.  Oversized
-    or fully-read responses are closed so the pooled connection is reused.
+    the caller can reject before anything is sent to the client.  The
+    response is always closed in a finally block — including when the
+    stream raises — so the pooled connection is released on every path.
     """
     # bytearray.append is cheaper than a list of chunk objects followed by
     # b''.join for the multi-MB pages this cap allows.
     buffer = bytearray()
     total = 0
-    for chunk in res.iter_content(65536):
-        if not chunk:
-            continue
-        total += len(chunk)
-        if total > max_bytes:
-            res.close()
-            return None
-        buffer += chunk
-    res.close()
-    return bytes(buffer)
+    try:
+        for chunk in res.iter_content(65536):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                return None
+            buffer += chunk
+        return bytes(buffer)
+    finally:
+        res.close()
 
 
 def _declared_length(res, cap):
@@ -355,7 +370,12 @@ def fetch_and_rewrite(target_url, token=None):
     # CSS is the one exception where embedded url(...) references need rewriting.
     if normalized_type not in HTML_TYPES:
         if normalized_type == 'text/css':
-            body = _read_capped(res, MAX_BINARY_BYTES)
+            try:
+                body = _read_capped(res, MAX_BINARY_BYTES)
+            except requests.exceptions.RequestException:
+                current_app.logger.exception('proxy css stream failed: %s',
+                                             target_url)
+                return render_error('无法访问目标站点', 502)
             if body is None:
                 return render_error('目标资源过大，无法代理', 502)
             try:
@@ -394,14 +414,23 @@ def fetch_and_rewrite(target_url, token=None):
         if declared is False:
             res.close()
             return render_error('目标资源过大，无法代理', 502)
-        body = _read_capped(res, MAX_BINARY_BYTES)
+        try:
+            body = _read_capped(res, MAX_BINARY_BYTES)
+        except requests.exceptions.RequestException:
+            current_app.logger.exception('proxy binary stream failed: %s',
+                                         target_url)
+            return render_error('无法访问目标站点', 502)
         if body is None:
             return render_error('目标资源过大，无法代理', 502)
         return Response(body, content_type=content_type,
                         headers={"Cache-Control": cache_control,
                                  "X-Content-Type-Options": "nosniff"})
 
-    body = _read_capped(res, MAX_HTML_BYTES)
+    try:
+        body = _read_capped(res, MAX_HTML_BYTES)
+    except requests.exceptions.RequestException:
+        current_app.logger.exception('proxy html stream failed: %s', target_url)
+        return render_error('无法访问目标站点', 502)
     if body is None:
         return render_error('目标页面过大，无法代理', 502)
     try:

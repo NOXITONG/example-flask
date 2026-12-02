@@ -27,8 +27,9 @@ FAVICON_REDIRECTS = 3
 _favicon_cache = OrderedDict()
 _favicon_lock = threading.Lock()
 
-# Simple token-bucket rate limiter for /api/token: 10 requests per minute.
-_TOKEN_RATE_LIMIT = 10
+# Simple token-bucket rate limiter for /api/token: 200 requests per minute.
+# Single-user service: this only guards against runaway loops, not abuse.
+_TOKEN_RATE_LIMIT = 200
 _TOKEN_RATE_WINDOW = 60
 _token_times = []
 _token_lock = threading.Lock()
