@@ -287,11 +287,27 @@ def test_index_gate_default_password(client):
     assert '添加网页框' in client.get('/').get_data(as_text=True)
 
 
-def test_index_gate_caches_password_in_frontend(client, monkeypatch):
-    _set_password(monkeypatch, 's3cret-pass')
+def test_gate_page_caches_password_for_silent_unlock(client):
+    # A locked visitor sees the clean gate page, which carries both the
+    # manual-submit handler and the silent auto-retry block.
     response = client.get('/')
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert 'nox-index-password' in body
-    assert 'localStorage' in body
-    assert 'fetch(' in body
+    assert 'nox-toolbox-gate-password' in body
+    assert 'submitPassword' in body
+    assert 'AUTO_UNLOCK' in body
+
+
+def test_gate_error_variant_does_not_autosubmit(client, monkeypatch):
+    import routes.main as main_module
+    _set_password(monkeypatch, 's3cret-pass')
+    main_module._gate_times.clear()  # earlier gate tests share this bucket
+    response = client.post('/', data={'password': 'wrong'})
+    assert response.status_code == 401
+    body = response.get_data(as_text=True)
+    assert '密码错误' in body
+    # Error variants keep manual fetch submission (and caching on success)
+    # but omit the auto-retry block, so a failed replay cannot loop.
+    assert 'submitPassword' in body
+    assert 'nox-toolbox-gate-password' in body
+    assert 'AUTO_UNLOCK' not in body
