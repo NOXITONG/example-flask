@@ -9,6 +9,9 @@ import ipaddress
 import socket
 from urllib.parse import urlsplit
 
+# Cloud metadata endpoint; built once instead of per-request.
+_METADATA_IP = ipaddress.ip_address('169.254.169.254')
+
 
 def _flag(ip, name):
     value = getattr(ip, name)
@@ -19,13 +22,14 @@ def _is_blocked_ip(ip):
     return (any(_flag(ip, name) for name in
                 ('is_loopback', 'is_private', 'is_link_local',
                  'is_multicast', 'is_unspecified', 'is_reserved'))
-            or ip == ipaddress.ip_address('169.254.169.254'))
+            or ip == _METADATA_IP)
 
 
 def assert_safe_url(url):
     """Reject any host that resolves to a local/private/metadata address."""
     parts = urlsplit(url)
-    if parts.scheme.lower() not in ('http', 'https'):
+    scheme = parts.scheme.lower()
+    if scheme not in ('http', 'https'):
         raise ValueError('only http/https allowed')
     host = parts.hostname
     if not host:
@@ -38,7 +42,7 @@ def assert_safe_url(url):
         if _is_blocked_ip(literal):
             raise ValueError('blocked address')
         return
-    port = parts.port or (443 if parts.scheme.lower() == 'https' else 80)
+    port = parts.port or (443 if scheme == 'https' else 80)
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (OSError, ValueError) as exc:

@@ -20,6 +20,9 @@ MIN_COMPRESS_BYTES = 500
 
 def _accepts_gzip():
     header = request.headers.get('Accept-Encoding', '').lower()
+    # Most clients do not send gzip at all; skip the split work entirely.
+    if 'gzip' not in header:
+        return False
     for token in header.split(','):
         encoding, _, params = token.strip().partition(';')
         if encoding.strip() != 'gzip':

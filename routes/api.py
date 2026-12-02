@@ -89,7 +89,7 @@ def _fetch(url, request_headers):
         res = _session.get(current, headers=request_headers,
                            timeout=FAVICON_TIMEOUT,
                            allow_redirects=False, stream=True)
-        location = (res.headers or {}).get('Location')
+        location = res.headers.get('Location')
         if res.status_code in _REDIRECT_CODES and location:
             res.close()
             current = _normalize_url(urljoin(current, location))
