@@ -273,8 +273,11 @@
   <div class="header-top">
     <h1>NOX工具箱 <span class="app-meta">v{{ version }} · 运行开始 {{ start_time }}</span></h1>
     <div class="header-actions">
-      <input id="searchInput" class="search-input" type="search" placeholder="搜索别名…" autocomplete="off">
+      <input id="searchInput" class="search-input" type="search" placeholder="搜索别名 / URL / 分类…" autocomplete="off">
       <select id="categoryFilter" class="filter-select" aria-label="分类筛选"></select>
+      <button class="theme-btn" id="exportBtn" title="把全部链接导出为 JSON 文件">导出</button>
+      <button class="theme-btn" id="importBtn" title="从 JSON 文件导入链接">导入</button>
+      <input type="file" id="importFile" accept="application/json" style="display:none">
       <button class="theme-btn" id="themeBtn">切换深色</button>
       <button class="theme-btn" id="clearTokensBtn" title="清空服务端令牌存储，已打开的代理链接会失效">清空令牌</button>
       <button class="add-btn" id="addBtn">+ 添加网页框</button>
@@ -365,9 +368,10 @@ function getVisibleLinks() {
   const query = searchInput.value.trim().toLowerCase();
   const category = categoryFilter.value;
   return links.filter(item => {
-    const aliasMatch = !query || String(item.alias || '').toLowerCase().includes(query);
+    const textMatch = !query || [item.alias, item.url, getCategory(item)]
+      .some(value => String(value || '').toLowerCase().includes(query));
     const categoryMatch = !category || category === ALL_CATEGORIES || getCategory(item) === category;
-    return aliasMatch && categoryMatch;
+    return textMatch && categoryMatch;
   });
 }
 
@@ -424,7 +428,10 @@ async function openLink(item) {
   if (busy) return;
   busy = true;
   loading.classList.add('show');
+  // Must open synchronously, before any await, or the popup gets blocked.
+  const w = window.open('', '_blank');
   try {
+    if (!w) throw new Error('弹窗被浏览器拦截，请允许本站点弹出窗口');
     const resp = await fetch('/api/token', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -433,8 +440,9 @@ async function openLink(item) {
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const data = await resp.json();
     if (!data.token) throw new Error('获取令牌失败');
-    window.location.href = '/url?t=' + encodeURIComponent(data.token);
+    w.location.href = '/url?t=' + encodeURIComponent(data.token);
   } catch (e) {
+    if (w) w.close();
     showToast('打开失败：' + e.message);
   } finally {
     loading.classList.remove('show');
@@ -528,6 +536,73 @@ document.getElementById('clearTokensBtn').onclick = async () => {
     showToast('清空失败：' + e.message);
   }
 };
+
+document.getElementById('exportBtn').onclick = () => {
+  const blob = new Blob([JSON.stringify(links, null, 2)], {type: 'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'nox-links.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+};
+
+const importFile = document.getElementById('importFile');
+document.getElementById('importBtn').onclick = () => importFile.click();
+importFile.addEventListener('change', async () => {
+  const file = importFile.files && importFile.files[0];
+  if (!file) return;
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch (e) {
+    showToast('导入失败：JSON 格式不正确');
+    importFile.value = '';
+    return;
+  }
+  if (!Array.isArray(data)) {
+    showToast('导入失败：文件内容必须是数组');
+    importFile.value = '';
+    return;
+  }
+
+  let added = 0;
+  let skipped = 0;
+  const seenIds = new Set(links.map(x => x.id));
+  const seenUrls = new Set(links.map(x => x.url));
+  for (const entry of data) {
+    let url;
+    try {
+      if (!entry || typeof entry !== 'object') throw new Error('条目格式不正确');
+      url = normalizeUrlInput(entry.url);
+    } catch (e) {
+      skipped++;
+      continue;
+    }
+    const id = entry.id ? String(entry.id) : uid();
+    if (seenIds.has(id) || seenUrls.has(url)) {
+      skipped++;
+      continue;
+    }
+    seenIds.add(id);
+    seenUrls.add(url);
+    // Keep raw strings here: renderGrid() already applies escapeHtml() to every
+    // user-controlled field, so importing must not bypass or double-apply it.
+    links.push({
+      id,
+      alias: String(entry.alias || '').trim() || url,
+      url,
+      category: getCategory(entry),
+      hue: Number(entry.hue) || 0
+    });
+    added++;
+  }
+  saveLinks();
+  showToast('导入 ' + added + ' 条，跳过 ' + skipped + ' 条');
+  importFile.value = '';
+});
 
 let searchTimer = null;
 searchInput.addEventListener('input', () => {

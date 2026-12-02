@@ -10,7 +10,7 @@
 
 | 路由 | 方法 | 作用 |
 | --- | --- | --- |
-| `/` | GET / POST | 导航页「NOX工具箱」：卡片式网页管理（增删改查、搜索、分类筛选、拖拽排序、深色模式），点击卡片跳转代理地址；「清空令牌」按钮一键清空服务端令牌存储。GET 先要求输入访问密码（默认 `neiSTvamBm`，可用 `NOX_INDEX_PASSWORD` 覆盖；POST 校验，通过后签名 Cookie 记住解锁状态） |
+| `/` | GET / POST | 导航页「NOX工具箱」：卡片式网页管理（增删改查、搜索、分类筛选、拖拽排序、深色模式），点击卡片在新标签打开代理地址；搜索同时匹配别名、URL 与分类；链接可导出/导入 JSON 文件（「导出」「导入」按钮）；「清空令牌」按钮一键清空服务端令牌存储。GET 先要求输入访问密码（默认 `neiSTvamBm`，可用 `NOX_INDEX_PASSWORD` 覆盖；POST 校验，通过后签名 Cookie 记住解锁状态） |
 | `/api/token` | POST | 令牌接口。请求体 `{"url": "..."}`，返回 `{"token": "..."}`，供导航页生成跳转链接 |
 | `/api/tokens/clear` | POST | 清空全部令牌（导航页按钮触发），返回 `{"cleared": <条数>}` |
 | `/api/favicon` | GET | 站点图标接口。传入明文 `url`，抓取站点图标并返回图片（一天缓存），失败回退 SVG 字母图标 |
@@ -18,6 +18,14 @@
 | `/url` | GET | 网页代理。`t=<token>` 解析出真实地址后服务端抓取页面，改写全部链接后返回 |
 | `/cmd` | GET | 远程命令执行。`t=<token>` 解析出命令后在本机执行（默认关闭，需环境变量开启） |
 | `/<path>` | GET | SPA 子资源兜底路由。按 Cookie/Referer 中的令牌转发到同一上游 |
+
+### 导航页链接的导入与导出
+
+链接保存在浏览器 `localStorage`，换设备或清理浏览器数据会丢失。导航页提供「导出」「导入」按钮：
+
+- 导出：把当前全部链接写成 `nox-links.json`（格式化的 JSON），字段为 `id`、`alias`、`url`、`category`、`hue`
+- 导入：读取 JSON 数组，逐条用与添加表单相同的 `normalizeUrlInput` 校验 URL（仅 http/https，非法条目跳过并计数），按 `id` 或 `url` 去重后合并进现有链接，不覆盖已有条目；完成后以 toast 报告「导入 N 条，跳过 M 条」
+- 安全：所有用户可控字段在渲染时统一经过 `escapeHtml`，导入路径不绕过该转义
 
 ## 打开一个网页框的完整流程
 
@@ -128,7 +136,7 @@ errors.py         统一错误页（400/403/404/500/502/504）
 routes/           main（导航页）、api（令牌/favicon/健康检查）、
                   proxy（页面代理与 SPA 兜底）、cmd（远程命令）
 templates/        index.html（导航页）、error.html（错误页）
-tests/            pytest 用例（109 个）
+tests/            pytest 用例（112 个）
 requirements.txt  运行时依赖
 requirements-dev.txt  测试依赖（pytest、beautifulsoup4）
 Procfile          进程启动配置
