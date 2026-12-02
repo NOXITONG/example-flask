@@ -98,11 +98,13 @@ def test_proxy_rewrites_links(client, get_calls):
             assert value.startswith('/url?t='), value
             rewritten_urls.append(_resolve_from(value))
 
+    # The rewrite base is the validated request URL, not the response's
+    # .url: a relative action="submit" resolves against /page.
     assert rewritten_urls == [
         'https://example.org/rel',
         'https://other.example/page',
         'https://cdn.example.com/a.png',
-        'https://example.org/page/submit',
+        'https://example.org/submit',
     ]
 
 
@@ -572,6 +574,29 @@ def test_proxy_blocks_unsafe_targets_without_fetch(client, monkeypatch, blocked)
     response = client.get('/url?t=' + create_token(blocked))
     assert response.status_code == 403
     assert not calls
+
+
+def test_proxy_rejects_redirect_into_internal_address(client, monkeypatch):
+    # The initial target is public (the lenient DNS patch in conftest lets the
+    # fake host through), but the 302 Location points at a literal loopback
+    # address, which the real assert_safe_url still rejects on the next hop.
+    for location in ('http://127.0.0.1/latest/meta-data/',
+                     '//127.0.0.1/latest/meta-data/'):
+        calls = []
+
+        def fake_get(url=None, **kwargs):
+            calls.append({'url': url, **kwargs})
+            return FakeResponse(b'', TARGET, 302,
+                                headers={'Location': location})
+
+        monkeypatch.setattr(proxy_module._session, 'get', fake_get)
+        response = client.get(_proxy_url())
+
+        assert response.status_code == 403
+        # Redirects are followed manually, and the unsafe hop is refused
+        # before a second request is ever issued.
+        assert len(calls) == 1
+        assert calls[0]['allow_redirects'] is False
 
 
 def test_catch_all_blocks_unsafe_upstream_without_fetch(client, monkeypatch):

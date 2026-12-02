@@ -33,6 +33,8 @@ META_REFRESH_RE = re.compile(
 HTML_TYPES = ('text/html', 'application/xhtml+xml')
 MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB cap on proxied HTML pages
 MAX_BINARY_BYTES = 10 * 1024 * 1024  # 10 MB cap on non-HTML responses
+_PROXY_REDIRECTS = 5  # max redirect hops followed by the page proxy
+_REDIRECT_CODES = (301, 302, 303, 307, 308)
 
 NOX_COOKIE = 'nox_upstream'
 NOX_COOKIE_MAX_AGE = 86400
@@ -285,6 +287,29 @@ def _stream_binary(res, content_type, cache_control):
                              "X-Content-Type-Options": "nosniff"})
 
 
+def _fetch_safe(url, request_headers, timeout):
+    """Fetch with manual redirects so every hop is revalidated against SSRF.
+
+    requests' default ``allow_redirects=True`` would follow a 302 straight
+    into an internal address after validating only the original target.  Each
+    hop is checked here instead, and the validated final URL is returned
+    separately: ``res.url`` may point at an internal redirect target and
+    must never be used as the base for rewritten links.
+    """
+    current = url
+    for _ in range(_PROXY_REDIRECTS + 1):
+        safeurl.assert_safe_url(current)
+        res = _session.get(url=current, headers=request_headers,
+                           timeout=timeout, allow_redirects=False, stream=True)
+        location = res.headers.get('Location')
+        if res.status_code in _REDIRECT_CODES and location:
+            res.close()
+            current = urljoin(current, location)
+            continue
+        return res, current
+    raise ValueError('too many redirects')
+
+
 def fetch_and_rewrite(target_url, token=None):
     """Fetch *target_url* and return it with the proxy's rewriting policy.
 
@@ -299,8 +324,11 @@ def fetch_and_rewrite(target_url, token=None):
         return render_error('目标地址不允许访问', 403)
 
     try:
-        res = _session.get(url=target_url, headers=headers,
-                           timeout=REQUEST_TIMEOUT, stream=True)
+        res, final_url = _fetch_safe(target_url, headers, REQUEST_TIMEOUT)
+    except ValueError as exc:
+        current_app.logger.warning('blocked unsafe proxy redirect %s: %s',
+                                  target_url, exc)
+        return render_error('目标地址不允许访问', 403)
     except requests.exceptions.Timeout:
         return render_error('目标站点响应超时，请稍后重试', 504)
     except requests.exceptions.RequestException:
@@ -322,7 +350,7 @@ def fetch_and_rewrite(target_url, token=None):
             try:
                 css_text = body.decode(res.encoding or "utf-8",
                                        errors="replace")
-                base_url = res.url
+                base_url = final_url
                 # Cache urlsplit result for base_url.
                 base_parts = urlsplit(base_url)
                 scheme = base_parts.scheme
@@ -367,16 +395,16 @@ def fetch_and_rewrite(target_url, token=None):
         return render_error('目标页面过大，无法代理', 502)
     try:
         doc, doctype = _parse_html(body)
-        # Cache urlsplit result for res.url.
-        res_parts = urlsplit(res.url)
-        scheme = res_parts.scheme
+        # Cache urlsplit result for the validated final URL.
+        final_parts = urlsplit(final_url)
+        scheme = final_parts.scheme
 
         # One lock, one possible store write for the whole page.
         collected = []
         link_targets = []
         srcset_targets = []
         meta_targets = []
-        _collect_html_urls(doc, res.url, scheme, collected,
+        _collect_html_urls(doc, final_url, scheme, collected,
                            link_targets, srcset_targets, meta_targets)
         # Dedupe before minting: repeated URLs (common on real pages)
         # would otherwise cost a reverse-index lookup per duplicate.
