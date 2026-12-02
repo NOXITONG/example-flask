@@ -309,7 +309,10 @@ def fetch_and_rewrite(target_url, token=None):
                 # values are reused by the rewrite pass below.
                 for match in CSS_RULE_RE.finditer(css_text):
                     _collect_css_match(match, base_url, scheme, resolved)
-                collected = [v for v in resolved.values() if v is not None]
+                # Dedupe before minting, matching the HTML path, so repeated
+                # urls(...) in one stylesheet don't cost extra lookups.
+                collected = list(dict.fromkeys(
+                    v for v in resolved.values() if v is not None))
                 token_map = dict(zip(collected, create_tokens(collected)))
                 css_text = CSS_RULE_RE.sub(
                     lambda m: _rewrite_css_match(m, base_url, scheme,
@@ -353,7 +356,8 @@ def fetch_and_rewrite(target_url, token=None):
                            link_targets, srcset_targets)
         # Dedupe before minting: repeated URLs (common on real pages)
         # would otherwise cost a reverse-index lookup per duplicate.
-        token_map = dict(zip(dict.fromkeys(collected), create_tokens(dict.fromkeys(collected))))
+        unique_collected = list(dict.fromkeys(collected))
+        token_map = dict(zip(unique_collected, create_tokens(unique_collected)))
 
         # Second pass: apply the replacements using the pre-built mapping.
         _rewrite_html_urls(link_targets, srcset_targets, token_map)

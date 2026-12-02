@@ -1,6 +1,7 @@
 import time
 import threading
 from collections import OrderedDict
+from functools import lru_cache
 from urllib.parse import urljoin, urlsplit
 
 import requests
@@ -46,7 +47,13 @@ _ICON_HEADERS = dict(headers, Accept='image/*,*/*;q=0.8')
 def api_token():
     now = time.time()
     with _token_lock:
-        _token_times[:] = [t for t in _token_times if now - t < _TOKEN_RATE_WINDOW]
+        # Filter expired timestamps in-place to avoid allocating a new list.
+        write_idx = 0
+        for read_idx in range(len(_token_times)):
+            if now - _token_times[read_idx] < _TOKEN_RATE_WINDOW:
+                _token_times[write_idx] = _token_times[read_idx]
+                write_idx += 1
+        del _token_times[write_idx:]
         if len(_token_times) >= _TOKEN_RATE_LIMIT:
             return jsonify({'error': 'rate limit exceeded, try again later'}), 429
         _token_times.append(now)
@@ -85,7 +92,10 @@ def _normalize_url(raw):
 
 
 # Cache urljoin results for redirect hops to avoid re-parsing.
+# Redirect destinations are bounded (FAVICON_REDIRECTS per request) but the
+# cache keys include arbitrary URLs, so clear it once it grows past a cap.
 _urljoin_cache = {}
+_URLJOIN_CACHE_MAX = 1000
 
 def _fetch(url, request_headers):
     """Fetch with manual redirects so every hop is validated again."""
@@ -105,6 +115,8 @@ def _fetch(url, request_headers):
             if joined is None:
                 joined = _normalize_url(urljoin(current, location))
                 _urljoin_cache[(current, location)] = joined
+                if len(_urljoin_cache) > _URLJOIN_CACHE_MAX:
+                    _urljoin_cache.clear()
             if not joined:
                 raise ValueError('unsafe redirect')
             current = joined
@@ -130,20 +142,24 @@ def _read_limited(res):
     return bytes(buffer[:FAVICON_MAX_BYTES])
 
 
-# Cache lxml HTML parses to avoid re-parsing the same content.
-_lxml_parse_cache = {}
+@lru_cache(maxsize=32)
+def _parse_icon_page(body):
+    """Parse *body* into an lxml tree, caching at most 32 trees.
+
+    The outer favicon cache already avoids repeat fetches; a cache here only
+    helps concurrent first-time lookups of the same page.  ``lru_cache`` keeps
+    that benefit while bounding memory (each entry holds up to 256 KB of
+    source plus its parse tree) instead of growing without limit.
+    """
+    return lxml_html.fromstring(body)
+
 
 def _find_icon_url(page_url, body):
     """Return the first safe absolute icon URL declared by the page."""
-    # Use body as cache key (bytes are hashable).
-    parsed = _lxml_parse_cache.get(body)
-    if parsed is None:
-        try:
-            parsed = lxml_html.fromstring(body)
-            _lxml_parse_cache[body] = parsed
-        except ValueError:
-            return urljoin(page_url, '/favicon.ico')
-    doc = parsed
+    try:
+        doc = _parse_icon_page(body)
+    except ValueError:
+        return urljoin(page_url, '/favicon.ico')
     for link in doc.iter('link'):
         rel = (link.get('rel') or '').lower().split()
         href = (link.get('href') or '').strip()
@@ -254,7 +270,9 @@ def api_favicon():
         ctype = ctype.split(';', 1)[0].strip().lower()
         if not icon_body or not ctype.startswith('image/'):
             raise ValueError('not an image')
-        _cache_set(target, icon_body, ctype)
+        # Store under the same normalized key used by _cache_get above;
+        # otherwise query-bearing URLs never hit the cache.
+        _cache_set(cache_key, icon_body, ctype)
         return _image_response(icon_body, ctype)
     except Exception as exc:
         current_app.logger.debug('favicon lookup failed for %s: %s', target, exc)
