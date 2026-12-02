@@ -14,6 +14,7 @@ proxy_bp = Blueprint('proxy', __name__)
 
 # One session shared by all threads: reuses TCP/TLS connections to the same
 # upstream instead of paying a fresh handshake for every proxied page.
+# This session is also used by api.py for favicon fetches.
 _session = requests.Session()
 _adapter = requests.adapters.HTTPAdapter(
     pool_connections=20, pool_maxsize=20)
@@ -38,7 +39,9 @@ LEGACY_LINK_MESSAGE = '这是旧版加密链接，已无法使用，请从工具
 
 
 # Cache urlsplit results for absolute URLs to avoid re-parsing.
+# Simple LRU: when cache grows beyond 1000 entries, clear it.
 _urlsplit_cache = {}
+_URLSPLIT_CACHE_MAX = 1000
 
 def _absolute_url(value, base_url, scheme):
     """Resolve *value* against *base_url* and return an absolute http(s) URL.
@@ -61,6 +64,9 @@ def _absolute_url(value, base_url, scheme):
         if cached is None:
             cached = urlsplit(value)
             _urlsplit_cache[value] = cached
+            # Simple LRU: clear cache when it grows too large.
+            if len(_urlsplit_cache) > _URLSPLIT_CACHE_MAX:
+                _urlsplit_cache.clear()
         return value if cached.scheme in ('http', 'https') else None
     absolute = urljoin(base_url, value)
     if urlsplit(absolute).scheme not in ('http', 'https'):
@@ -70,8 +76,11 @@ def _absolute_url(value, base_url, scheme):
 
 def _cache_control(normalized_type, upstream):
     """Respect an upstream no-cache/no-store, otherwise set our own policy."""
-    if upstream and NO_CACHE_RE.search(upstream):
-        return upstream
+    # Case-insensitive check for no-cache/no-store tokens.
+    if upstream:
+        tokens = [t.strip().lower() for t in upstream.split(',')]
+        if 'no-cache' in tokens or 'no-store' in tokens:
+            return upstream
     if normalized_type in HTML_TYPES:
         return 'private, max-age=60'
     return 'public, max-age=3600'

@@ -13,12 +13,9 @@ from tokens import clear_tokens, create_token
 
 api_bp = Blueprint('api', __name__)
 
-# Shared session for favicon fetches (same as proxy: reuses TCP/TLS).
-_session = requests.Session()
-_adapter = requests.adapters.HTTPAdapter(
-    pool_connections=20, pool_maxsize=20)
-_session.mount('http://', _adapter)
-_session.mount('https://', _adapter)
+# Reuse the global _session from proxy.py for favicon fetches.
+# This avoids duplicate Session/Adapter initialization.
+from routes.proxy import _session
 
 FAVICON_TTL = 86400
 FAVICON_MAX_ENTRIES = 512
