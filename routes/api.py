@@ -90,6 +90,8 @@ _urljoin_cache = {}
 def _fetch(url, request_headers):
     """Fetch with manual redirects so every hop is validated again."""
     current = url
+    # Cache urlsplit result for current URL to avoid re-parsing.
+    current_parts = urlsplit(current)
     for _ in range(FAVICON_REDIRECTS + 1):
         safeurl.assert_safe_url(current)
         res = _session.get(current, headers=request_headers,
@@ -106,6 +108,8 @@ def _fetch(url, request_headers):
             if not joined:
                 raise ValueError('unsafe redirect')
             current = joined
+            # Update cached urlsplit result for the new current URL.
+            current_parts = urlsplit(current)
             continue
         return res, current
     raise ValueError('too many redirects')

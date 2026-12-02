@@ -300,7 +300,9 @@ def fetch_and_rewrite(target_url, token=None):
                 css_text = body.decode(res.encoding or "utf-8",
                                        errors="replace")
                 base_url = res.url
-                scheme = urlsplit(base_url).scheme
+                # Cache urlsplit result for base_url.
+                base_parts = urlsplit(base_url)
+                scheme = base_parts.scheme
                 resolved = {}
                 # finditer collects URLs without re.sub rebuilding the
                 # unchanged stylesheet text a second time; the resolved
@@ -339,7 +341,9 @@ def fetch_and_rewrite(target_url, token=None):
         return render_error('目标页面过大，无法代理', 502)
     try:
         doc, doctype = _parse_html(body)
-        scheme = urlsplit(res.url).scheme
+        # Cache urlsplit result for res.url.
+        res_parts = urlsplit(res.url)
+        scheme = res_parts.scheme
 
         # One lock, one possible store write for the whole page.
         collected = []
