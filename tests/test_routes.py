@@ -285,3 +285,28 @@ def test_index_gate_default_password(client):
     response = client.post('/', data={'password': 'neiSTvamBm'})
     assert response.status_code in (301, 302, 303, 308)
     assert '添加网页框' in client.get('/').get_data(as_text=True)
+
+
+def test_gate_page_caches_password_for_silent_unlock(client):
+    # A locked visitor sees the clean gate page, which must carry the JS that
+    # silently re-submits a previously cached password.
+    response = client.get('/')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert 'nox-toolbox-gate-password' in body
+    assert 'submitPassword' in body
+    assert 'localStorage.getItem(PASSWORD_KEY)' in body
+
+
+def test_gate_error_variant_does_not_autosubmit(client, monkeypatch):
+    import routes.main as main_module
+    _set_password(monkeypatch, 's3cret-pass')
+    main_module._gate_times.clear()  # earlier gate tests share this bucket
+    response = client.post('/', data={'password': 'wrong'})
+    assert response.status_code == 401
+    body = response.get_data(as_text=True)
+    assert '密码错误' in body
+    # Error variants are cached server-side and must contain no password JS,
+    # otherwise a failed auto-submit would loop or burn the rate limit.
+    assert 'nox-toolbox-gate-password' not in body
+    assert 'submitPassword' not in body

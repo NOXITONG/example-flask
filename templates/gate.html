@@ -75,7 +75,7 @@
 <form class="gate" method="post" action="/">
   <h1>NOX工具箱</h1>
   <p class="sub">请输入访问密码</p>
-  <input type="password" name="password" placeholder="访问密码"
+  <input type="password" id="passwordInput" name="password" placeholder="访问密码"
          autocomplete="current-password" autofocus>
   <p class="field-error">{{ error }}</p>
   <button type="submit">进入</button>
@@ -87,5 +87,144 @@
     if (theme) document.documentElement.setAttribute('data-theme', theme);
   } catch (e) { /* ignore */ }
 </script>
+<script>
+  // Cache the gate password so a redeploy (new signed cookie) can unlock
+  // itself. Everything is wrapped in try/catch: storage may be unavailable
+  // (private mode / disabled cookies) and must never block the gate.
+  (function () {
+    'use strict';
+    var PWD_KEY = 'nox-index-password';
+    var COOLDOWN_KEY = 'nox-gate-cooldown';
+    var form = document.querySelector('form.gate');
+    if (!form) return;
+    var input = form.querySelector('input[name="password"]');
+    var errorEl = document.querySelector('.field-error');
+    if (!input || !errorEl) return;
+
+    function getCached() {
+      try { return localStorage.getItem(PWD_KEY) || ''; } catch (e) { return ''; }
+    }
+    function setCached(value) {
+      try { localStorage.setItem(PWD_KEY, value); } catch (e) { /* ignore */ }
+    }
+    function clearCached() {
+      try { localStorage.removeItem(PWD_KEY); } catch (e) { /* ignore */ }
+    }
+    function getCooldown() {
+      try { return parseInt(sessionStorage.getItem(COOLDOWN_KEY), 10) || 0; } catch (e) { return 0; }
+    }
+    function clearCooldown() {
+      try { sessionStorage.removeItem(COOLDOWN_KEY); } catch (e) { /* ignore */ }
+    }
+    function showError(msg) {
+      errorEl.textContent = msg;
+    }
+
+    function login(pwd) {
+      fetch(form.action || '/', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        body: new URLSearchParams({ password: pwd })
+      }).then(function (resp) {
+        // fetch follows the 302 to GET /, so a successful unlock is a
+        // redirected 200. Only then is the password worth caching.
+        if (resp.ok && resp.redirected) {
+          setCached(pwd);
+          clearCooldown();
+          window.location.href = '/';
+          return null;
+        }
+        return resp.text().then(function (html) {
+          try {
+            var doc = new DOMParser().parseFromString(html, 'text/html');
+            var el = doc.querySelector('.field-error');
+            showError(el ? el.textContent : '');
+          } catch (e) { /* ignore */ }
+          if (resp.status === 401) {
+            clearCached();
+            input.value = '';
+          } else if (resp.status === 429) {
+            try {
+              sessionStorage.setItem(COOLDOWN_KEY, String(Date.now() + 60000));
+            } catch (e) { /* ignore */ }
+          }
+        });
+      }).catch(function (e) {
+        showError('网络错误，请重试');
+      });
+    }
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      login(input.value);
+    });
+
+    // Redeploy invalidates the signed cookie: replay the cached password
+    // once. Skip if the server already rendered an error or we are cooling
+    // down, otherwise a reload would loop on a wrong/rate-limited password.
+    var cached = getCached();
+    if (cached && !errorEl.textContent.trim() && Date.now() >= getCooldown()) {
+      input.value = cached;
+      login(cached);
+    }
+  })();
+</script>
+{% if not error %}
+<script>
+  // Only the clean gate page carries the password logic. Error variants
+  // (wrong password / rate limited) are rendered by the server and must
+  // never auto-submit, otherwise they would loop or exhaust the rate limit.
+  const PASSWORD_KEY = 'nox-toolbox-gate-password';
+  const form = document.querySelector('form.gate');
+  const input = document.getElementById('passwordInput');
+  const errorEl = document.querySelector('.field-error');
+
+  async function submitPassword(password, isAuto) {
+    const resp = await fetch('/', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({password: password})
+    });
+    if (resp.ok && resp.redirected) {
+      // Cache only a password the server actually accepted.
+      localStorage.setItem(PASSWORD_KEY, password);
+      location.replace('/');
+      return true;
+    }
+    if (resp.status === 401) {
+      if (isAuto) {
+        localStorage.removeItem(PASSWORD_KEY);
+        errorEl.textContent = '缓存的密码已失效，请重新输入';
+      } else {
+        errorEl.textContent = '密码错误';
+      }
+      return false;
+    }
+    if (resp.status === 429) {
+      errorEl.textContent = '尝试过于频繁，请一分钟后再试';
+      return false;
+    }
+    errorEl.textContent = '打开失败，请重试';
+    return false;
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const value = input.value;
+    if (value) await submitPassword(value, false);
+  });
+
+  // After a redeploy the signed-session cookie is invalid and the clean gate
+  // page appears again; silently retry the cached password so the visitor
+  // does not have to type it in again.
+  (async () => {
+    try {
+      const cached = localStorage.getItem(PASSWORD_KEY);
+      if (cached) await submitPassword(cached, true);
+    } catch (e) { /* ignore */ }
+  })();
+</script>
+{% endif %}
 </body>
 </html>
