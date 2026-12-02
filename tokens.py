@@ -165,7 +165,8 @@ def _save_unlocked():
         dir=str(TOKEN_STORE.parent), prefix='.tokens-', suffix='.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            json.dump(_tokens, handle, ensure_ascii=False)
+            json.dump(_tokens, handle, ensure_ascii=False,
+                      separators=(',', ':'))
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_path, TOKEN_STORE)

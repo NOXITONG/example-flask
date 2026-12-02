@@ -136,6 +136,75 @@ def test_cmd_disabled_without_env_key(client):
     assert response.status_code == 404
 
 
+def test_favicon_fetch_closes_responses(client, monkeypatch):
+    import routes.api as api_module
+
+    class FakeResponse:
+        def __init__(self, body=b'<html><body>ok</body></html>',
+                     content_type='text/html; charset=utf-8',
+                     location=None, status_code=200):
+            self.content = body
+            self.headers = {'Content-Type': content_type}
+            if location:
+                self.headers['Location'] = location
+            self.status_code = status_code
+
+        def iter_content(self, chunk_size=1):
+            yield self.content
+
+        def close(self):
+            self.closed = True
+
+    page = FakeResponse()
+    icon = FakeResponse(b'\x89PNG', 'image/png')
+    calls = []
+
+    def fake_fetch(url, accept):
+        calls.append(url)
+        if url.endswith('/favicon.ico'):
+            return icon, url
+        return page, url
+
+    monkeypatch.setattr(api_module, '_fetch', fake_fetch)
+    monkeypatch.setattr(api_module, '_find_icon_url',
+                        lambda page_url, body: 'http://example.com/favicon.ico')
+
+    response = client.get('/api/favicon?url=http://example.com/')
+    assert response.status_code == 200
+    assert page.closed and icon.closed
+
+
+def test_favicon_fetch_closes_redirect_hops(client, monkeypatch):
+    import routes.api as api_module
+
+    class Hop:
+        def __init__(self, location):
+            self.headers = {'Location': location}
+            self.status_code = 302
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    first = Hop('http://example.com/redirect')
+    second = Hop(None)
+    second.headers = {'Content-Type': 'image/png'}
+    second.status_code = 200
+    second.content = b'\x89PNG'
+
+    def fake_get(url, **kwargs):
+        return first if url.endswith('/start') else second
+
+    monkeypatch.setattr(api_module._session, 'get', fake_get)
+    monkeypatch.setattr(api_module.safeurl, 'assert_safe_url', lambda url: None)
+    monkeypatch.setattr(api_module, '_find_icon_url',
+                        lambda page_url, body: 'http://example.com/favicon.ico')
+
+    response = client.get('/api/favicon?url=http://example.com/start')
+    assert response.status_code == 200
+    assert first.closed  # abandoned redirect hop must be closed too
+
+
 def test_api_token_rate_limited(client):
     for _ in range(11):
         client.post('/api/token', json={'url': 'http://example.com/'})

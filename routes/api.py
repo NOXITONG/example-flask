@@ -87,6 +87,7 @@ def _fetch(url, accept):
                            allow_redirects=False, stream=True)
         location = (res.headers or {}).get('Location')
         if res.status_code in _REDIRECT_CODES and location:
+            res.close()
             current = _normalize_url(urljoin(current, location))
             if not current:
                 raise ValueError('unsafe redirect')
@@ -190,9 +191,17 @@ def api_favicon():
     try:
         page_res, page_url = _fetch(
             target, 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
-        icon_url = _find_icon_url(page_url, _read_limited(page_res))
+        try:
+            page_body = _read_limited(page_res)
+        finally:
+            page_res.close()
+        icon_url = _find_icon_url(page_url, page_body)
+
         icon_res, _ = _fetch(icon_url, 'image/*,*/*;q=0.8')
-        icon_body = _read_limited(icon_res)
+        try:
+            icon_body = _read_limited(icon_res)
+        finally:
+            icon_res.close()
         ctype = (icon_res.headers or {}).get('Content-Type', '')
         ctype = ctype.split(';', 1)[0].strip().lower()
         if not icon_body or not ctype.startswith('image/'):
