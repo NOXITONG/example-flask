@@ -15,8 +15,8 @@ from tokens import clear_tokens, create_token
 
 api_bp = Blueprint('api', __name__)
 
-# Use the proxy's thread-local Session factory for favicon fetches too: the
-# connection pool is shared, but cookie jars stay isolated per thread.
+# Use the proxy's shared Session for favicon fetches too: one cookie jar and
+# one connection pool for the whole single-user service.
 from routes.proxy import _get_session
 
 FAVICON_TTL = 86400

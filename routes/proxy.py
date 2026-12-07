@@ -13,23 +13,27 @@ from tokens import create_tokens, resolve_token
 
 proxy_bp = Blueprint('proxy', __name__)
 
-# Each thread gets its own Session so upstream Set-Cookie headers are never
-# shared across users. All sessions mount the same adapter, so the underlying
-# connection pool is still reused across threads (no repeated TCP/TLS
-# handshakes). api.py uses _get_session for favicon fetches too.
+# One process-wide Session. The toolbox is single-user, so there is no
+# cross-user cookie leak to guard against; keeping a single Session lets
+# upstream Set-Cookie headers (login sessions) persist across requests.
+# All requests still share one connection pool via the adapter.
 _shared_adapter = requests.adapters.HTTPAdapter(
     pool_connections=20, pool_maxsize=20)
-_thread_local = threading.local()
+_shared_session = None
+_session_lock = threading.Lock()
 
 
 def _get_session():
-    session = getattr(_thread_local, 'session', None)
-    if session is None:
-        session = requests.Session()
-        session.mount('http://', _shared_adapter)
-        session.mount('https://', _shared_adapter)
-        _thread_local.session = session
-    return session
+    """Return the shared Session, creating it once on first use."""
+    global _shared_session
+    if _shared_session is None:
+        with _session_lock:
+            if _shared_session is None:
+                session = requests.Session()
+                session.mount('http://', _shared_adapter)
+                session.mount('https://', _shared_adapter)
+                _shared_session = session
+    return _shared_session
 
 CSS_RULE_RE = re.compile(
     r'@import\s+(?:url\()?["\'](?P<import_url>.*?)["\']\)?'

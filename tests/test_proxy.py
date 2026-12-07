@@ -2,11 +2,16 @@ import re
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import requests
 from bs4 import BeautifulSoup
 
 import routes.proxy as proxy_module
 from config import REQUEST_TIMEOUT
 from tokens import create_token, resolve_token
+
+# The autouse fixture in conftest.py replaces _get_session for network tests;
+# keep the real one to verify the process-wide singleton behaviour.
+_REAL_GET_SESSION = proxy_module._get_session
 
 TARGET = 'https://example.org/page'
 PAGE_URL = 'https://example.org/page/index.html'
@@ -936,6 +941,14 @@ def test_catch_all_forwards_next_action_header_on_post(client, monkeypatch):
     assert _header(sent, 'Next-Action') == 'action-id-123'
     assert _header(sent, 'Content-Type') == 'text/plain;charset=UTF-8'
     assert calls[0]['data'] == b'payload'
+
+
+def test_session_is_process_wide_singleton():
+    """A single Session keeps upstream login cookies across requests."""
+    first = _REAL_GET_SESSION()
+    second = _REAL_GET_SESSION()
+    assert first is second
+    assert isinstance(first, requests.Session)
 
 
 def test_proxy_propagates_upstream_json_error_status(client, monkeypatch):
