@@ -938,6 +938,55 @@ def test_catch_all_forwards_next_action_header_on_post(client, monkeypatch):
     assert calls[0]['data'] == b'payload'
 
 
+def test_proxy_propagates_upstream_json_error_status(client, monkeypatch):
+    def fake_get(url=None, **kwargs):
+        return FakeResponse(b'{"error":"not found"}', PAGE_URL, 404,
+                            content_type='application/json')
+
+    monkeypatch.setattr(proxy_module._session, 'get', fake_get)
+    response = client.get(_proxy_url())
+
+    assert response.status_code == 404
+    assert response.get_data() == b'{"error":"not found"}'
+    assert response.headers['Cache-Control'] == 'no-store'
+
+
+def test_proxy_propagates_upstream_html_error_status(client, monkeypatch):
+    def fake_get(url=None, **kwargs):
+        return FakeResponse(b'<html><body>gone</body></html>', PAGE_URL, 410,
+                            content_type='text/html; charset=utf-8')
+
+    monkeypatch.setattr(proxy_module._session, 'get', fake_get)
+    response = client.get(_proxy_url())
+
+    assert response.status_code == 410
+    assert response.headers['Cache-Control'] == 'no-store'
+
+
+def test_proxy_propagates_upstream_css_error_status(client, monkeypatch):
+    def fake_get(url=None, **kwargs):
+        return FakeResponse(b'body{}', PAGE_URL, 404, content_type='text/css')
+
+    monkeypatch.setattr(proxy_module._session, 'get', fake_get)
+    response = client.get(_proxy_url())
+
+    assert response.status_code == 404
+    assert response.headers['Cache-Control'] == 'no-store'
+
+
+def test_proxy_propagates_streamed_binary_error_status(client, monkeypatch):
+    def fake_get(url=None, **kwargs):
+        return FakeResponse(b'binary', PAGE_URL, 503,
+                            content_type='application/octet-stream',
+                            headers={'Content-Length': '6'})
+
+    monkeypatch.setattr(proxy_module._session, 'get', fake_get)
+    response = client.get(_proxy_url())
+
+    assert response.status_code == 503
+    assert response.headers['Cache-Control'] == 'no-store'
+
+
 def test_proxy_does_not_forward_cookies_or_authorization(client, monkeypatch):
     calls = _record_get(monkeypatch, HTML.encode(), PAGE_URL)
     client.get(_proxy_url(), headers={

@@ -290,7 +290,7 @@ def _declared_length(res, cap):
     return int(raw) <= cap
 
 
-def _stream_binary(res, content_type, cache_control):
+def _stream_binary(res, content_type, cache_control, status_code=200):
     """Pass the upstream body through to the client as it arrives.
 
     Only used when the upstream declared a Content-Length within the cap,
@@ -308,6 +308,7 @@ def _stream_binary(res, content_type, cache_control):
 
     return Response(stream_with_context(generate()),
                     content_type=content_type,
+                    status=status_code,
                     headers={"Cache-Control": cache_control,
                              "X-Content-Type-Options": "nosniff"})
 
@@ -418,6 +419,11 @@ def fetch_and_rewrite(target_url, token=None, method='GET', body=None,
     normalized_type = content_type.lower().split(';', 1)[0].strip()
     cache_control = _cache_control(normalized_type,
                                    res.headers.get('Cache-Control'))
+    status_code = res.status_code
+    # Error responses must keep their real status so clients (e.g. a Next.js
+    # SPA) can handle them, and must never be cached as a success.
+    if status_code >= 400:
+        cache_control = 'no-store'
 
     # Non-HTML resources must keep their real content type and exact bytes;
     # CSS is the one exception where embedded url(...) references need rewriting.
@@ -459,11 +465,12 @@ def fetch_and_rewrite(target_url, token=None, method='GET', body=None,
                                              target_url)
                 return render_error('页面处理失败', 500)
             return Response(css_text, mimetype="text/css",
+                            status=status_code,
                             headers={"Cache-Control": cache_control,
                                      "X-Content-Type-Options": "nosniff"})
         declared = _declared_length(res, MAX_BINARY_BYTES)
         if declared is True:
-            return _stream_binary(res, content_type, cache_control)
+            return _stream_binary(res, content_type, cache_control, status_code)
         if declared is False:
             res.close()
             return render_error('目标资源过大，无法代理', 502)
@@ -476,6 +483,7 @@ def fetch_and_rewrite(target_url, token=None, method='GET', body=None,
         if body is None:
             return render_error('目标资源过大，无法代理', 502)
         return Response(body, content_type=content_type,
+                        status=status_code,
                         headers={"Cache-Control": cache_control,
                                  "X-Content-Type-Options": "nosniff"})
 
@@ -516,6 +524,7 @@ def fetch_and_rewrite(target_url, token=None, method='GET', body=None,
         return render_error('页面处理失败', 500)
 
     response = Response(body, mimetype="text/html",
+                        status=status_code,
                         headers={"Content-Type": "text/html; charset=utf-8",
                                  "Cache-Control": cache_control,
                                  "X-Content-Type-Options": "nosniff"})
