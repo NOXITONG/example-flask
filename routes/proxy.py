@@ -352,6 +352,37 @@ def _fetch_safe(url, request_headers, timeout, method='GET', data=None):
     raise ValueError('too many redirects')
 
 
+# Browser request headers that an upstream Next.js app needs in order to
+# answer with RSC/Server-Action data instead of a full HTML document. Only
+# this allowlist (plus Next.js's own Next-*/X-Nextjs-* families) is forwarded;
+# cookies, Authorization and hop-by-hop headers never leave the client.
+_FORWARD_HEADER_NAMES = frozenset({
+    'accept', 'accept-language',
+    'rsc', 'next-action', 'next-router-state-tree', 'next-router-prefetch',
+    'next-url', 'x-nextjs-data', 'x-nextjs-href', 'x-nextjs-page',
+})
+
+
+def _upstream_headers(content_type=None):
+    """Build outbound headers from our defaults plus the safe request headers.
+
+    Next.js client navigation and Server Actions are keyed off request headers
+    such as ``RSC`` and ``Next-Action``. Dropping them makes the upstream reply
+    with a whole HTML page, which the SPA then parses as an action result and
+    crashes (e.g. ``Cannot read properties of undefined (reading 'chapter')``).
+    """
+    result = dict(headers)
+    for key, value in request.headers.items():
+        lower = key.lower()
+        if (lower in _FORWARD_HEADER_NAMES
+                or lower.startswith('next-')
+                or lower.startswith('x-nextjs-')):
+            result[key] = value
+    if content_type:
+        result['Content-Type'] = content_type
+    return result
+
+
 def fetch_and_rewrite(target_url, token=None, method='GET', body=None,
                       content_type=None):
     """Fetch *target_url* and return it with the proxy's rewriting policy.
@@ -367,11 +398,8 @@ def fetch_and_rewrite(target_url, token=None, method='GET', body=None,
                                   target_url, exc)
         return render_error('目标地址不允许访问', 403)
 
-    request_headers = headers
-    if method == 'POST':
-        request_headers = dict(headers)
-        if content_type:
-            request_headers['Content-Type'] = content_type
+    request_headers = _upstream_headers(
+        content_type if method == 'POST' else None)
 
     try:
         res, final_url = _fetch_safe(target_url, request_headers,

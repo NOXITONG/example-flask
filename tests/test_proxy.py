@@ -883,3 +883,69 @@ def test_proxy_post_redirect_semantics(client, monkeypatch):
     response = client.post(_proxy_url(), data=b'msg=hello',
                            content_type='application/x-www-form-urlencoded')
     assert response.status_code == 403
+
+
+def _header(sent, name):
+    """HTTP header names are case-insensitive (Werkzeug title-cases them)."""
+    for key, value in sent.items():
+        if key.lower() == name.lower():
+            return value
+    return None
+
+
+def test_proxy_forwards_rsc_navigation_headers(client, monkeypatch):
+    """Next.js RSC requests need their header family to reach the upstream."""
+    calls = _record_get(monkeypatch, b'{}', 'https://example.org/api/v1/chapter',
+                        content_type='text/x-component')
+    token = create_token('https://example.org/api/v1/chapter')
+
+    client.get('/api/v1/chapter?t=' + token, headers={
+        'RSC': '1',
+        'Next-Router-State-Tree': '["tree"]',
+        'Next-Router-Prefetch': '1',
+        'Accept': 'text/x-component',
+    })
+
+    assert len(calls) == 1
+    sent = calls[0]['headers']
+    assert _header(sent, 'RSC') == '1'
+    assert _header(sent, 'Next-Router-State-Tree') == '["tree"]'
+    assert _header(sent, 'Next-Router-Prefetch') == '1'
+    assert _header(sent, 'Accept') == 'text/x-component'
+
+
+def test_catch_all_forwards_next_action_header_on_post(client, monkeypatch):
+    """Server Action POSTs through the catch-all keep their action header."""
+    calls = []
+    token = create_token('http://upstream.example/read/92660030')
+
+    def fake_post(url=None, **kwargs):
+        calls.append({'url': url, **kwargs})
+        return FakeResponse(b'1:{"data":{}}', url, 200,
+                            content_type='text/x-component')
+
+    monkeypatch.setattr(proxy_module._session, 'post', fake_post)
+    response = client.post('/read/92660030', data=b'payload',
+                           content_type='text/plain;charset=UTF-8',
+                           headers={proxy_module.NOX_TOKEN_HEADER: token,
+                                    'Next-Action': 'action-id-123'})
+
+    assert response.status_code == 200
+    assert len(calls) == 1
+    sent = calls[0]['headers']
+    assert _header(sent, 'Next-Action') == 'action-id-123'
+    assert _header(sent, 'Content-Type') == 'text/plain;charset=UTF-8'
+    assert calls[0]['data'] == b'payload'
+
+
+def test_proxy_does_not_forward_cookies_or_authorization(client, monkeypatch):
+    calls = _record_get(monkeypatch, HTML.encode(), PAGE_URL)
+    client.get(_proxy_url(), headers={
+        'Cookie': 'session=secret',
+        'Authorization': 'Bearer secret',
+        'RSC': '1',
+    })
+    sent = calls[0]['headers']
+    assert _header(sent, 'Cookie') is None
+    assert _header(sent, 'Authorization') is None
+    assert _header(sent, 'RSC') == '1'
